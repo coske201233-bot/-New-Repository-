@@ -148,7 +148,7 @@ export const calculateMonthlyStats = (
         const h = getReqHours(req);
         const rType = (req.type || '').trim();
 
-        if (h > 0 && h < hoursPerDay && rType !== '公休' && !rType.includes('全休')) {
+        if (h > 0 && h < hoursPerDay && rType !== '公休' && !rType.includes('全休') && !['振替7.75', '振7.75', '振替7.5', '振7.5'].includes(rType)) {
           const isHW = req.isHolidayWork || req.details?.isHolidayWork || (getDayType(date) !== 'weekday');
           if (!isHW) workDays++; else holidayWorkDays++;
         }
@@ -159,7 +159,7 @@ export const calculateMonthlyStats = (
           continue;
         }
 
-        if (req.type.includes('振替') || req.type.includes('振休') || req.type === '公休') {
+        if (req.type.includes('振替') || req.type.includes('振休') || rType.startsWith('振') || req.type === '公休') {
           continue;
         }
 

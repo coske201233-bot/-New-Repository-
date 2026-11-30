@@ -150,10 +150,16 @@ export const getNormalizedShiftMatrix = (
       } else if (type === '振替＋時間休') {
         const hr = req?.details?.hourlyHours ?? (req?.hours ? Math.max(0, req.hours - 4) : 0);
         label = `振4時${hr}`;
+      } else if (type === '振替7.75' || type === '振7.75') {
+        label = '振7.75';
+      } else if (type === '振替7.5' || type === '振7.5') {
+        label = '振7.5';
       } else if (type === '振替4' || type === '振4') {
         label = '振4';
       } else if (type === '振替3.75' || type === '振3.75') {
         label = '振3.75';
+      } else if (type === '振替3.5' || type === '振3.5') {
+        label = '振3.5';
       } else if (type === '夏季休暇') {
         label = '夏';
       } else if (type === '時間休' || type === '時間給') {

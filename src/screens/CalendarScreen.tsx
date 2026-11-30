@@ -202,7 +202,7 @@ export const CalendarScreen: React.FC<any> = ({
 
     const OFF_TYPE_SET = new Set([
       '公休', '年休', '有給休暇', '夏季休暇', '特休', '休暇', '欠勤', '研修', '出張',
-      '振替＋時間休', '振替4', '振4', '振替3.75', '振3.75', '時間休', '時間給', '全休', '年給', '有給', '午前休', '午後休'
+      '振替＋時間休', '振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '時間休', '時間給', '全休', '年給', '有給', '午前休', '午後休'
     ]);
 
     const isManualEntry = (rec: any) => {
@@ -333,8 +333,9 @@ export const CalendarScreen: React.FC<any> = ({
         const isWorkType = (t: string) => {
           if (!t) return false;
           if (t === '出張') return false;
+          if (t === '振替7.75' || t === '振7.75' || t === '振替7.5' || t === '振7.5') return false;
           if (t === '出勤' || t === '日勤' || t === '特別出勤' || t === 'カスタム') return true; 
-          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75') return true;
+          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75' || t === '振替3.5' || t === '振3.5') return true;
           if (t !== '出張' && (singleReq?.customType || singleReq?.details?.customType || singleReq?.details?.isCustomWork)) return true;
           // 🚨 「時」が含まれていても、承認済み(approved)でなければカウントしない
           if (t.includes('時')) {
@@ -350,10 +351,10 @@ export const CalendarScreen: React.FC<any> = ({
         // 休暇系種別の定義
         const isOffType = (t: string) => {
           if (!t) return false;
-          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75' || t === '午前休' || t === '午後休' || t === '時間休' || t === '時間給') return false;
+          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75' || t === '振替3.5' || t === '振3.5' || t === '午前休' || t === '午後休' || t === '時間休' || t === '時間給') return false;
           // [V54.6] 研修も「出勤人数（分母）」に含めない休みとして扱う（ただしカスタム出勤の研修は除く）
           if (t !== '出張' && (singleReq?.type === 'カスタム' || singleReq?.customType || singleReq?.details?.customType || singleReq?.details?.isCustomWork)) return false;
-          if (['公休', '年休', '有給休暇', '夏季休暇', '特休', '休暇', '欠勤', '研修'].includes(t)) return true;
+          if (['公休', '年休', '有給休暇', '夏季休暇', '特休', '休暇', '欠勤', '研修', '振替7.75', '振7.75', '振替7.5', '振7.5'].includes(t)) return true;
           return false;
         };
 
@@ -372,9 +373,12 @@ export const CalendarScreen: React.FC<any> = ({
           const rType = (r.type || '').trim();
           if (rType !== '出張' && (rType === 'カスタム' || r.customType || r.details?.customType || r.details?.isCustomWork)) return 0;
           if (rType === '振替＋時間休') return isAssistant ? 7.5 : 7.75;
+          if (rType === '振替7.75' || rType === '振7.75') return 7.75;
+          if (rType === '振替7.5' || rType === '振7.5') return 7.5;
           if (rType === '振替4' || rType === '振4') return 4.0;
           if (rType === '振替3.75' || rType === '振3.75') return 3.75;
-          const isFullDayLeaveType = ['公休', '年休', '有給休暇', '夏季休暇', '特休', '全休', '休暇', '欠勤', '年給', '有給', '出張', '振替＋時間休'].includes(rType);
+          if (rType === '振替3.5' || rType === '振3.5') return 3.5;
+          const isFullDayLeaveType = ['公休', '年休', '有給休暇', '夏季休暇', '特休', '全休', '休暇', '欠勤', '年給', '有給', '出張', '振替＋時間休', '振替7.75', '振7.75', '振替7.5', '振7.5'].includes(rType);
           
           const h = r.hours ?? r.partialLeaveHours ?? r.leaveHours ?? r.details?.partialLeaveHours ?? r.details?.duration ?? r.details?.hours;
           const parsedH = parseFloat(String(h));
@@ -402,7 +406,8 @@ export const CalendarScreen: React.FC<any> = ({
         }
 
         const maxLimit = isAssistant ? 7.5 : 7.75;
-        const isFullDayLeave = totalLeaveHours >= maxLimit;
+        const isFullDayFurikae = (t: string) => ['振替7.75', '振7.75', '振替7.5', '振7.5'].includes(String(t || '').trim());
+        const isFullDayLeave = totalLeaveHours >= maxLimit || approvedReqs.some(r => isFullDayFurikae(r.type));
 
         if (approvedReqs.length > 0) {
           const offReq = approvedReqs.find(r => isOffType(r.type) || (r.type === '出張' && getLeaveHoursOfRequest(r) >= maxLimit));
@@ -471,8 +476,8 @@ export const CalendarScreen: React.FC<any> = ({
   const isTargetException = (item: any) => {
     if (!item || !item.staff) return false;
     const itemType = String(item.type || item.details?.type || '').trim();
-    // 振替4・振替3.75・午前休・午後休・時間休は半日勤務なので絶対に終日休み(Exception)にしない
-    if (['振替4', '振4', '振替3.75', '振3.75', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
+    // 振替7.75・振替7.5（終日振休はoff配列で個別表示）・振替4・振替3.75・振替3.5・午前休・午後休・時間休は例外(振＋時)にしない
+    if (['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
       return false;
     }
     const isTarget = TARGET_UUID && item.staff.id === TARGET_UUID;
@@ -491,8 +496,8 @@ export const CalendarScreen: React.FC<any> = ({
                    item.details?.duration ?? 
                    item.details?.hours ?? 0;
     
-    // 振替タイプ（振替4・振替3.75・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
-    if (isTransferType && itemType !== '振替4' && itemType !== '振4' && itemType !== '振替3.75' && itemType !== '振3.75' && itemType !== '振替＋時間休') {
+    // 振替タイプ（振替7.75・振替7.5・振替4・振替3.75・振替3.5・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
+    if (isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(itemType)) {
       duration = limit;
     }
 
@@ -715,13 +720,19 @@ export const CalendarScreen: React.FC<any> = ({
               ? (adminSpecialHours + adminHourlyHours)
               : selectedType === '振替＋時間休'
                 ? (4.0 + adminHourlyHours)
-                : selectedType === '振替4'
-                  ? 4.0
-                  : (selectedType === '振替3.75' || selectedType === '振3.75')
-                    ? 3.75
-                    : (['時間休', '時間給', '特休'].includes(selectedType))
-                      ? hourlyDuration
-                      : null,
+                : (selectedType === '振替7.75' || selectedType === '振7.75')
+                  ? 7.75
+                  : (selectedType === '振替7.5' || selectedType === '振7.5')
+                    ? 7.5
+                    : (selectedType === '振替4' || selectedType === '振4')
+                      ? 4.0
+                      : (selectedType === '振替3.75' || selectedType === '振3.75')
+                        ? 3.75
+                        : (selectedType === '振替3.5' || selectedType === '振3.5')
+                          ? 3.5
+                          : (['時間休', '時間給', '特休'].includes(selectedType))
+                            ? hourlyDuration
+                            : null,
         details: isCustom
           ? { note: cTitle, customType: cTitle, isCustomWork: true, isManual: true }
           : isTrip
@@ -737,11 +748,17 @@ export const CalendarScreen: React.FC<any> = ({
               ? { note: '手動割当', specialHours: adminSpecialHours, hourlyHours: adminHourlyHours, isManual: true }
               : selectedType === '振替＋時間休'
                 ? { note: '手動割当', furikaeHours: 4.0, hourlyHours: adminHourlyHours, isManual: true }
-                : selectedType === '振替4'
-                  ? { note: '振替4時間', furikaeHours: 4.0, isManual: true }
-                  : (selectedType === '振替3.75' || selectedType === '振3.75')
-                    ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true }
-                    : { note: '手動割当', isManual: true },
+                : (selectedType === '振替7.75' || selectedType === '振7.75')
+                  ? { note: '振替7.75時間', furikaeHours: 7.75, duration: 7.75, hours: 7.75, isManual: true }
+                  : (selectedType === '振替7.5' || selectedType === '振7.5')
+                    ? { note: '振替7.5時間', furikaeHours: 7.5, duration: 7.5, hours: 7.5, isManual: true }
+                    : (selectedType === '振替4' || selectedType === '振4')
+                      ? { note: '振替4時間', furikaeHours: 4.0, isManual: true }
+                      : (selectedType === '振替3.75' || selectedType === '振3.75')
+                        ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true }
+                        : (selectedType === '振替3.5' || selectedType === '振3.5')
+                          ? { note: '振替3.5時間', furikaeHours: 3.5, duration: 3.5, hours: 3.5, isManual: true }
+                          : { note: '手動割当', isManual: true },
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -1204,12 +1221,21 @@ export const CalendarScreen: React.FC<any> = ({
     } else if (newType === '振替＋時間休') {
       calcHours = 4.0 + newEditHourlyHours;
       details = { note: '管理画面よりクイック変更', furikaeHours: 4.0, hourlyHours: newEditHourlyHours, isManual: true };
-    } else if (newType === '振替4') {
+    } else if (newType === '振替7.75' || newType === '振7.75') {
+      calcHours = 7.75;
+      details = { note: '振替7.75時間', furikaeHours: 7.75, duration: 7.75, hours: 7.75, isManual: true };
+    } else if (newType === '振替7.5' || newType === '振7.5') {
+      calcHours = 7.5;
+      details = { note: '振替7.5時間', furikaeHours: 7.5, duration: 7.5, hours: 7.5, isManual: true };
+    } else if (newType === '振替4' || newType === '振4') {
       calcHours = 4.0;
       details = { note: '振替4時間', furikaeHours: 4.0, isManual: true };
     } else if (newType === '振替3.75' || newType === '振3.75') {
       calcHours = 3.75;
       details = { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true };
+    } else if (newType === '振替3.5' || newType === '振3.5') {
+      calcHours = 3.5;
+      details = { note: '振替3.5時間', furikaeHours: 3.5, duration: 3.5, hours: 3.5, isManual: true };
     } else if (['時間休', '時間給', '特休'].includes(newType)) {
       calcHours = newEditHours;
       details = { note: '管理画面よりクイック変更', duration: newEditHours, isManual: true };
@@ -1480,7 +1506,7 @@ export const CalendarScreen: React.FC<any> = ({
           const limit = isAs ? 7.5 : 7.75;
 
           let duration = item.hours ?? item.partialLeaveHours ?? item.leaveHours ?? item.details?.partialLeaveHours ?? item.details?.duration ?? item.details?.hours ?? 0;
-          if (isTarget && (type.includes('振替') || type.includes('振休')) && type !== '振替4' && type !== '振4' && type !== '振替3.75' && type !== '振3.75' && type !== '振替＋時間休') {
+          if (isTarget && (type.includes('振替') || type.includes('振休')) && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(type)) {
             duration = limit;
           }
           if (type === '出張' && (!duration || duration === 0)) {
@@ -1489,12 +1515,18 @@ export const CalendarScreen: React.FC<any> = ({
           }
           
           let label = '';
-          if (isException || type === '振替＋時間休') {
+          if (type === '振替7.75' || type === '振7.75') {
+            label = ' 振7.75';
+          } else if (type === '振替7.5' || type === '振7.5') {
+            label = ' 振7.5';
+          } else if (isException || type === '振替＋時間休') {
             label = ' 振＋時';
           } else if (type === '振替4' || type === '振4') {
             label = ' 振4';
           } else if (type === '振替3.75' || type === '振3.75') {
             label = ' 振3.75';
+          } else if (type === '振替3.5' || type === '振3.5') {
+            label = ' 振3.5';
           } else if (type === '出張') {
             const tripName = item.customTitle || item.customType || item.details?.customTitle || item.details?.customType || (item.details?.note && !['出張', '手動割当', '管理画面よりクイック変更', '管理画面より更新'].includes(item.details?.note) ? item.details?.note : '');
             if (tripName) {
@@ -1545,7 +1577,7 @@ export const CalendarScreen: React.FC<any> = ({
         const isCellException = (item: any) => {
           if (!item || !item.staff) return false;
           const itemType = String(item.type || item.details?.type || '').trim();
-          if (['振替4', '振4', '振替3.75', '振3.75', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
+          if (['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
             return false;
           }
           const isTarget = TARGET_UUID && item.staff.id === TARGET_UUID;
@@ -1558,8 +1590,8 @@ export const CalendarScreen: React.FC<any> = ({
           const limit = isAs ? 7.5 : 7.75;
 
           let duration = item.hours ?? item.partialLeaveHours ?? item.leaveHours ?? item.details?.partialLeaveHours ?? item.details?.duration ?? item.details?.hours ?? 0;
-          // 振替タイプ（振替4・振替3.75・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
-          if (isTransferType && itemType !== '振替4' && itemType !== '振4' && itemType !== '振替3.75' && itemType !== '振3.75' && itemType !== '振替＋時間休') {
+          // 振替タイプ（振替7.75・振替7.5・振替4・振替3.75・振替3.5・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
+          if (isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(itemType)) {
             duration = limit;
           }
 
@@ -1823,11 +1855,15 @@ export const CalendarScreen: React.FC<any> = ({
                                item.details?.partialLeaveHours ?? 
                                item.details?.duration ?? 
                                item.details?.hours ?? 0;
-              if (isTarget && isTransferType && item.type !== '振替4' && item.type !== '振4' && item.type !== '振替3.75' && item.type !== '振3.75' && item.type !== '振替＋時間休') {
+              if (isTarget && isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(item.type || '')) {
                 duration = limit;
               }
 
-              if (isTransferType && duration >= limit && item.type !== '振替4' && item.type !== '振4' && item.type !== '振替3.75' && item.type !== '振3.75') {
+              if (['振替7.75', '振7.75', '振替7.5', '振7.5'].includes(item.type || '')) {
+                return null;
+              }
+
+              if (isTransferType && duration >= limit && !['振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5'].includes(item.type || '')) {
                 return null;
               }
               return (
@@ -1859,7 +1895,7 @@ export const CalendarScreen: React.FC<any> = ({
                         return null;
                       }
 
-                      if (dur > 0 || (item.type || '') === '振替4' || (item.type || '') === '振4' || (item.type || '') === '振替3.75' || (item.type || '') === '振3.75' || (item.type || '') === '特別出勤' || isCustom) {
+                      if (dur > 0 || (item.type || '') === '振替4' || (item.type || '') === '振4' || (item.type || '') === '振替3.75' || (item.type || '') === '振3.75' || (item.type || '') === '振替3.5' || (item.type || '') === '振3.5' || (item.type || '') === '特別出勤' || isCustom) {
                         const text = isCustom
                           ? ` ${customName || 'カスタム'}`
                           : (item.type || '') === '特別出勤'
@@ -1868,6 +1904,8 @@ export const CalendarScreen: React.FC<any> = ({
                           ? ` 振4`
                           : ((item.type || '') === '振替3.75' || (item.type || '') === '振3.75')
                           ? ` 振3.75`
+                          : ((item.type || '') === '振替3.5' || (item.type || '') === '振3.5')
+                          ? ` 振3.5`
                           : (item.type || '') === '特休＋時間休'
                             ? ` 特休${item.details?.specialHours ?? 0}h＋時間休${item.details?.hourlyHours ?? 0}h`
                             : (item.type || '') === '振替＋時間休'
@@ -1933,10 +1971,10 @@ export const CalendarScreen: React.FC<any> = ({
                                item.details?.partialLeaveHours ?? 
                                item.details?.duration ?? 
                                item.details?.hours ?? 0;
-              if (isTarget && isTransferType && item.type !== '振替4' && item.type !== '振4' && item.type !== '振替3.75' && item.type !== '振3.75' && item.type !== '振替＋時間休') {
+              if (isTarget && isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(item.type || '')) {
                 duration = limit;
               }
-              const isException = isTransferType && duration >= limit;
+              const isException = isTransferType && duration >= limit && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5'].includes(item.type || '');
               return (
                 <TouchableOpacity 
                   key={idx} 
@@ -1952,7 +1990,15 @@ export const CalendarScreen: React.FC<any> = ({
                     >
                       {item.staff.name} {item.isHomeVisit ? '[訪問リハ]' : (item.isAssistant ? '[助手]' : `[${item.staff.jobType || item.staff.profession}]`)}
                     </ThemeText>
-                     {(isException || item.type === '振替＋時間休') ? (
+                     {(item.type === '振替7.75' || item.type === '振7.75') ? (
+                       <ThemeText variant="caption" style={{ color: COLORS.accent, fontWeight: 'bold', marginLeft: 8 }}>
+                         {' 振7.75'}
+                       </ThemeText>
+                     ) : (item.type === '振替7.5' || item.type === '振7.5') ? (
+                       <ThemeText variant="caption" style={{ color: COLORS.accent, fontWeight: 'bold', marginLeft: 8 }}>
+                         {' 振7.5'}
+                       </ThemeText>
+                     ) : (isException || item.type === '振替＋時間休') ? (
                        <ThemeText variant="caption" style={{ color: COLORS.accent, fontWeight: 'bold', marginLeft: 8 }}>
                          {' 振＋時'}
                        </ThemeText>
@@ -1963,6 +2009,10 @@ export const CalendarScreen: React.FC<any> = ({
                      ) : (item.type === '振替3.75' || item.type === '振3.75') ? (
                        <ThemeText variant="caption" style={{ color: COLORS.accent, fontWeight: 'bold', marginLeft: 8 }}>
                          {' 振3.75'}
+                       </ThemeText>
+                     ) : (item.type === '振替3.5' || item.type === '振3.5') ? (
+                       <ThemeText variant="caption" style={{ color: COLORS.accent, fontWeight: 'bold', marginLeft: 8 }}>
+                         {' 振3.5'}
                        </ThemeText>
                      ) : (
                       <ThemeText 
@@ -1976,7 +2026,7 @@ export const CalendarScreen: React.FC<any> = ({
                           const displayType = tripTitle || item.type;
                           const dur = item.details?.duration ?? item.hours ?? item.details?.hours ?? 0;
                           // 公休・年休・有給・夏季休暇などの全日休日は時間を絶対に非表示
-                          const shouldShowHours = !['公休', '年休', '有給', '有給休暇', '年給', '夏季休暇', '全休', '特別出勤', 'カスタム'].includes(item.type || '') && dur > 0;
+                          const shouldShowHours = !['公休', '年休', '有給', '有給休暇', '年給', '夏季休暇', '全休', '特別出勤', 'カスタム', '振替7.75', '振7.75', '振替7.5', '振7.5', '振替3.5', '振3.5'].includes(item.type || '') && dur > 0;
                           return (
                             <>
                               ({displayType})
@@ -2105,7 +2155,7 @@ export const CalendarScreen: React.FC<any> = ({
             </View>
 
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 20 }}>
-              {['出勤', 'カスタム', '時間休', '公休', '特休', '年休', '振替4', '振替3.75', '特休＋時間休', '振替＋時間休', '出張', '空欄'].map(t => (
+              {['出勤', 'カスタム', '時間休', '公休', '特休', '年休', '振替7.75', '振替7.5', '振替4', '振替3.75', '振替3.5', '特休＋時間休', '振替＋時間休', '出張', '空欄'].map(t => (
                 <TouchableOpacity 
                   key={t}
                   style={[
@@ -2114,8 +2164,14 @@ export const CalendarScreen: React.FC<any> = ({
                   ]}
                   onPress={() => {
                     setSelectedType(t);
-                    if (t === '振替3.75') {
+                    if (t === '振替7.75') {
+                      setHourlyDuration(7.75);
+                    } else if (t === '振替7.5') {
+                      setHourlyDuration(7.5);
+                    } else if (t === '振替3.75') {
                       setHourlyDuration(3.75);
+                    } else if (t === '振替3.5') {
+                      setHourlyDuration(3.5);
                     } else if (t === '振替4') {
                       setHourlyDuration(4.0);
                     } else if (t === '出張' && (!hourlyDuration || hourlyDuration <= 1.0)) {
@@ -2334,7 +2390,7 @@ export const CalendarScreen: React.FC<any> = ({
               <View style={{ marginTop: 16 }}>
                 <ThemeText variant="label" style={{ marginBottom: 10 }}>変更後の種別を選択</ThemeText>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
-                  {['出勤', 'カスタム', '年休', '公休', '特休', '時間休', '振替4', '振替3.75', '夏季休暇', '特休＋時間休', '振替＋時間休', '出張'].map(t => (
+                  {['出勤', 'カスタム', '年休', '公休', '特休', '時間休', '振替7.75', '振替7.5', '振替4', '振替3.75', '振替3.5', '夏季休暇', '特休＋時間休', '振替＋時間休', '出張'].map(t => (
                     <TouchableOpacity 
                       key={t}
                       style={[
@@ -2343,8 +2399,14 @@ export const CalendarScreen: React.FC<any> = ({
                       ]}
                       onPress={() => {
                         setNewEditType(t);
-                        if (t === '振替3.75') {
+                        if (t === '振替7.75') {
+                          setNewEditHours(7.75);
+                        } else if (t === '振替7.5') {
+                          setNewEditHours(7.5);
+                        } else if (t === '振替3.75') {
                           setNewEditHours(3.75);
+                        } else if (t === '振替3.5') {
+                          setNewEditHours(3.5);
                         } else if (t === '振替4') {
                           setNewEditHours(4.0);
                         } else if (t === '出張' && (!newEditHours || newEditHours <= 1.0)) {

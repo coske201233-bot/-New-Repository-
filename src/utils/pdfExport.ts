@@ -120,11 +120,20 @@ export const exportShiftToPDF = async (
         const hr = req.details?.hourlyHours ?? (req.hours ? Math.max(0, req.hours - 4) : 0);
         statusText = `振替4h＋時間休${hr}h`;
         statusClass = 'status-transfer';
+      } else if (rawType === '振替7.75' || rawType === '振7.75') {
+        statusText = '振7.75';
+        statusClass = 'status-transfer';
+      } else if (rawType === '振替7.5' || rawType === '振7.5') {
+        statusText = '振7.5';
+        statusClass = 'status-transfer';
       } else if (rawType === '振替4' || rawType === '振4') {
         statusText = '振4';
         statusClass = 'status-transfer';
       } else if (rawType === '振替3.75' || rawType === '振3.75') {
         statusText = '振3.75';
+        statusClass = 'status-transfer';
+      } else if (rawType === '振替3.5' || rawType === '振3.5') {
+        statusText = '振3.5';
         statusClass = 'status-transfer';
       } else if (rawType === '特休') {
         const hrs = req.hours ? `${req.hours}h` : '';

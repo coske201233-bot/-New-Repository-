@@ -14,7 +14,7 @@ export const LeaveRequestScreen = ({ user, onSubmitRequest }: any) => {
   const [hourlyHours, setHourlyHours] = useState(1.0);
   const [comment, setComment] = useState('');
 
-  const types = ['年休', '時間休', '振替4', '振替3.75', '振替＋時間休', '夏季休暇', '特休', '特休＋時間休', '出張'];
+  const types = ['年休', '時間休', '振替7.75', '振替7.5', '振替4', '振替3.75', '振替3.5', '振替＋時間休', '夏季休暇', '特休', '特休＋時間休', '出張'];
   const needsHours = ['時間休', '特休', '特休＋時間休', '振替＋時間休', '出張'].includes(type);
 
   const adjustHours = (delta: number) => {
@@ -41,22 +41,34 @@ export const LeaveRequestScreen = ({ user, onSubmitRequest }: any) => {
         ? (specialHours + hourlyHours)
         : type === '振替＋時間休'
           ? (4.0 + hourlyHours)
-          : type === '振替4'
-            ? 4.0
-            : (type === '振替3.75' || type === '振3.75')
-              ? 3.75
-              : (needsHours ? hours : null),
+          : (type === '振替7.75' || type === '振7.75')
+            ? 7.75
+            : (type === '振替7.5' || type === '振7.5')
+              ? 7.5
+              : (type === '振替4' || type === '振4')
+                ? 4.0
+                : (type === '振替3.75' || type === '振3.75')
+                  ? 3.75
+                  : (type === '振替3.5' || type === '振3.5')
+                    ? 3.5
+                    : (needsHours ? hours : null),
       comment: comment,
       status: 'pending',
       details: type === '特休＋時間休'
         ? { specialHours, hourlyHours }
         : type === '振替＋時間休'
           ? { furikaeHours: 4.0, hourlyHours }
-          : type === '振替4'
-            ? { furikaeHours: 4.0, note: '振替4時間' }
-            : (type === '振替3.75' || type === '振3.75')
-              ? { furikaeHours: 3.75, duration: 3.75, hours: 3.75, note: '振替3.75時間' }
-              : null,
+          : (type === '振替7.75' || type === '振7.75')
+            ? { furikaeHours: 7.75, duration: 7.75, hours: 7.75, note: '振替7.75時間' }
+            : (type === '振替7.5' || type === '振7.5')
+              ? { furikaeHours: 7.5, duration: 7.5, hours: 7.5, note: '振替7.5時間' }
+              : (type === '振替4' || type === '振4')
+                ? { furikaeHours: 4.0, note: '振替4時間' }
+                : (type === '振替3.75' || type === '振3.75')
+                  ? { furikaeHours: 3.75, duration: 3.75, hours: 3.75, note: '振替3.75時間' }
+                  : (type === '振替3.5' || type === '振3.5')
+                    ? { furikaeHours: 3.5, duration: 3.5, hours: 3.5, note: '振替3.5時間' }
+                    : null,
       createdAt: new Date().toISOString()
     };
 
@@ -79,8 +91,11 @@ export const LeaveRequestScreen = ({ user, onSubmitRequest }: any) => {
                 style={[styles.typeBtn, type === t && styles.typeBtnActive]}
                 onPress={() => {
                   setType(t);
-                  if (t === '振替3.75') setHours(3.75);
+                  if (t === '振替7.75') setHours(7.75);
+                  else if (t === '振替7.5') setHours(7.5);
                   else if (t === '振替4') setHours(4.0);
+                  else if (t === '振替3.75') setHours(3.75);
+                  else if (t === '振替3.5') setHours(3.5);
                 }}
               >
                 <ThemeText color={type === t ? 'white' : COLORS.text} bold={type === t} style={{ fontSize: 11 }}>{t}</ThemeText>

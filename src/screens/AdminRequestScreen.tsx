@@ -244,13 +244,25 @@ export const AdminRequestScreen: React.FC<AdminRequestScreenProps> = ({
                     <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
                       振替:{item.details?.furikaeHours ?? 4}h + 時間休:{item.details?.hourlyHours ?? (item.hours ? Math.max(0, item.hours - 4) : 0)}h (計:{item.hours}h)
                     </ThemeText>
-                  ) : item.type === '振替4' ? (
+                  ) : (item.type === '振替7.75' || item.type === '振7.75') ? (
+                    <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
+                      振替:7.75h (終日振休)
+                    </ThemeText>
+                  ) : (item.type === '振替7.5' || item.type === '振7.5') ? (
+                    <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
+                      振替:7.5h (終日振休)
+                    </ThemeText>
+                  ) : (item.type === '振替4' || item.type === '振4') ? (
                     <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
                       振替:4h (実働3.75h)
                     </ThemeText>
                   ) : (item.type === '振替3.75' || item.type === '振3.75') ? (
                     <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
                       振替:3.75h (半日振休)
+                    </ThemeText>
+                  ) : (item.type === '振替3.5' || item.type === '振3.5') ? (
+                    <ThemeText variant="caption" bold style={{ color: COLORS.accent, marginLeft: 8 }}>
+                      振替:3.5h (半日振休)
                     </ThemeText>
                   ) : (
                     (item.details?.duration || item.hours) ? (

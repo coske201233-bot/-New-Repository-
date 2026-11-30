@@ -247,8 +247,11 @@ export const cloudStorage = {
         mapped.hours = isNaN(parsed) ? 0 : parsed;
       } else {
         // デフォルト値のフォールバック
-        if (mapped.type === '振替4') mapped.hours = 4.0;
+        if (mapped.type === '振替7.75' || mapped.type === '振7.75') mapped.hours = 7.75;
+        else if (mapped.type === '振替7.5' || mapped.type === '振7.5') mapped.hours = 7.5;
+        else if (mapped.type === '振替4' || mapped.type === '振4') mapped.hours = 4.0;
         else if (mapped.type === '振替3.75' || mapped.type === '振3.75') mapped.hours = 3.75;
+        else if (mapped.type === '振替3.5' || mapped.type === '振3.5') mapped.hours = 3.5;
         else if (['時間休', '特休', '振替＋時間休', '特休＋時間休'].includes(mapped.type)) mapped.hours = 1.0;
         else mapped.hours = 0;
       }

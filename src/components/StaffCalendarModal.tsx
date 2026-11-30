@@ -17,7 +17,7 @@ export interface MonthDay {
   empty: boolean;
 }
 
-const SHIFT_TYPES = ['出勤', 'カスタム', '公休', '夏季休暇', '時間休', '振替＋時間休', '振替4', '振替3.75', '特休', '年休', '特休＋時間休', '出張', '空欄'];
+const SHIFT_TYPES = ['出勤', 'カスタム', '公休', '夏季休暇', '時間休', '振替＋時間休', '振替7.75', '振替7.5', '振替4', '振替3.75', '振替3.5', '特休', '年休', '特休＋時間休', '出張', '空欄'];
 const HOUR_SELECTOR_TYPES = ['時間休', '特休', '特休＋時間休', '振替＋時間休', '出張'];
 
 export const normalizeStaffKey = (n: string) => (n || '').replace(/[\s\u3000\t\n\r()（）/／・.\-_]/g, '').replace(/公費/g, '').toUpperCase();
@@ -37,13 +37,17 @@ export const getReqHours = (r: any): number => {
     return 7.75;
   }
 
+  if (rType === '振替7.75' || rType === '振7.75') return 7.75;
+  if (rType === '振替7.5' || rType === '振7.5') return 7.5;
+  if (rType === '振替4' || rType === '振4') return 4.0;
+  if (rType === '振替3.75' || rType === '振3.75') return 3.75;
+  if (rType === '振替3.5' || rType === '振3.5') return 3.5;
+
   if (h !== undefined && h !== null && h !== '' && !isNaN(parsedH)) {
     if (parsedH === 0 && isFullDayLeaveType) return 7.75;
     return parsedH;
   }
 
-  if (r.type === '振替4' || r.type === '振4') return 4.0;
-  if (r.type === '振替3.75' || r.type === '振3.75') return 3.75;
   if (isFullDayLeaveType) return 7.75;
   if (rType === '午前休') return 4.0;
   if (rType === '午後休') return 3.75;
@@ -153,11 +157,20 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
               } else if (['年休', '有給休暇', '年給', '有給'].includes(rType)) {
                 displayLabel = '年休';
                 labelColor = '#ef4444';
+              } else if (rType === '振替7.75' || rType === '振7.75') {
+                displayLabel = '振7.75';
+                labelColor = '#ef4444';
+              } else if (rType === '振替7.5' || rType === '振7.5') {
+                displayLabel = '振7.5';
+                labelColor = '#ef4444';
               } else if (rType === '振替4' || rType === '振4') {
                 displayLabel = '振4';
                 labelColor = '#ef4444';
               } else if (rType === '振替3.75' || rType === '振3.75') {
                 displayLabel = '振3.75';
+                labelColor = '#ef4444';
+              } else if (rType === '振替3.5' || rType === '振3.5') {
+                displayLabel = '振3.5';
                 labelColor = '#ef4444';
               } else if (rType === '特休＋時間休') {
                 const sp = req.details?.specialHours ?? 0;
@@ -466,11 +479,17 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
             ? (specialHours + hourlyHours)
             : type === '振替＋時間休'
               ? (4.0 + hourlyHours)
-              : type === '振替4'
-                ? 4.0
-                : (type === '振替3.75' || type === '振3.75')
-                  ? 3.75
-                  : (HOUR_SELECTOR_TYPES.includes(type) ? selectedHours : null),
+              : (type === '振替7.75' || type === '振7.75')
+                ? 7.75
+                : (type === '振替7.5' || type === '振7.5')
+                  ? 7.5
+                  : (type === '振替4' || type === '振4')
+                    ? 4.0
+                    : (type === '振替3.75' || type === '振3.75')
+                      ? 3.75
+                      : (type === '振替3.5' || type === '振3.5')
+                        ? 3.5
+                        : (HOUR_SELECTOR_TYPES.includes(type) ? selectedHours : null),
       details: isCustom
         ? { note: customName, customType: customName, isCustomWork: true, isManual: true }
         : isTrip
@@ -479,11 +498,17 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
             ? { note: '管理画面より更新', specialHours, hourlyHours, isManual: true }
             : type === '振替＋時間休'
               ? { note: '管理画面より更新', furikaeHours: 4.0, hourlyHours, isManual: true }
-              : type === '振替4'
-                ? { note: '振替4時間', furikaeHours: 4.0, isManual: true }
-                : (type === '振替3.75' || type === '振3.75')
-                  ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true }
-                  : { note: '管理画面より更新', isManual: true },
+              : (type === '振替7.75' || type === '振7.75')
+                ? { note: '振替7.75時間', furikaeHours: 7.75, duration: 7.75, hours: 7.75, isManual: true }
+                : (type === '振替7.5' || type === '振7.5')
+                  ? { note: '振替7.5時間', furikaeHours: 7.5, duration: 7.5, hours: 7.5, isManual: true }
+                  : (type === '振替4' || type === '振4')
+                    ? { note: '振替4時間', furikaeHours: 4.0, isManual: true }
+                    : (type === '振替3.75' || type === '振3.75')
+                      ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true }
+                      : (type === '振替3.5' || type === '振3.5')
+                        ? { note: '振替3.5時間', furikaeHours: 3.5, duration: 3.5, hours: 3.5, isManual: true }
+                        : { note: '管理画面より更新', isManual: true },
       status: 'approved',
       createdAt: now,
       updatedAt: now,
@@ -609,8 +634,14 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
         } else if (type === '振替＋時間休') {
           const hrHrs = r?.details?.hourlyHours ?? (r?.hours ? Math.max(0, r.hours - 4) : 0);
           shiftDisplay = `振替4h＋時間休${hrHrs}h`;
+        } else if (type === '振替7.75' || type === '振7.75') {
+          shiftDisplay = '振替7.75';
+        } else if (type === '振替7.5' || type === '振7.5') {
+          shiftDisplay = '振替7.5';
         } else if (type === '振替3.75' || type === '振3.75') {
           shiftDisplay = '振替3.75';
+        } else if (type === '振替3.5' || type === '振3.5') {
+          shiftDisplay = '振替3.5';
         } else if (type === '振替4' || type === '振4') {
           shiftDisplay = '振替4';
         } else if (HOUR_SELECTOR_TYPES.includes(type) && h > 0) {
@@ -725,8 +756,14 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
                       style={[styles.typeBtn, selectedType === type && styles.typeBtnActive]}
                       onPress={() => {
                         setSelectedType(type);
-                        if (type === '振替3.75') {
+                        if (type === '振替7.75') {
+                          setSelectedHours(7.75);
+                        } else if (type === '振替7.5') {
+                          setSelectedHours(7.5);
+                        } else if (type === '振替3.75') {
                           setSelectedHours(3.75);
+                        } else if (type === '振替3.5') {
+                          setSelectedHours(3.5);
                         } else if (type === '振替4') {
                           setSelectedHours(4.0);
                         } else if (type === '出張' && (!selectedHours || selectedHours <= 1.0)) {

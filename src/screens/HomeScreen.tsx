@@ -272,6 +272,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         shift.type === '振4' ||
         shift.type === '振替3.75' ||
         shift.type === '振3.75' ||
+        shift.type === '振替3.5' ||
+        shift.type === '振3.5' ||
         shift.type === '時間休' ||
         shift.type === '時間給' ||
         shift.type === '午前休' ||

@@ -635,7 +635,7 @@ export const calculateAnnualLeaveRate = (
       const h = Number(r.details?.hourlyHours ?? r.hourlyHours ?? (type === '振替＋時間休' && r.hours ? Math.max(0, r.hours - 4) : 0));
       usedHourlyHours += (isNaN(h) ? 0 : h);
     }
-    // ※特休、公休、振替休、振替4、夏季休暇、午前休、午後休等は除外
+    // ※特休、公休、振替休、振替7.75、振替7.5、振替4、振替3.75、振替3.5、夏季休暇、午前休、午後休等は除外
   });
 
   const usedHourlyDays = usedHourlyHours / hoursPerDay;
@@ -750,8 +750,11 @@ export interface NonWorkingHoursBreakdown {
   specialLeaveHours: number;   // 2. 特休 (登録時間、終日なら 7.75h / 7.5h)
   hourlyLeaveHours: number;    // 3. 時間休 (登録時間)
   summerLeaveHours: number;    // 4. 夏季休暇 (常勤: 7.75h, 会計年度: 0h)
-  furikae4Hours: number;       // 5. 振替4 (4.0h)
-  furikae375Hours: number;     // 5-2. 振替3.75 (3.75h)
+  furikae775Hours: number;     // 5-0. 振替7.75 (7.75h)
+  furikae75Hours: number;      // 5-1. 振替7.5 (7.50h)
+  furikae4Hours: number;       // 5-2. 振替4 (4.0h)
+  furikae375Hours: number;     // 5-3. 振替3.75 (3.75h)
+  furikae35Hours: number;      // 5-4. 振替3.5 (3.50h)
   furikaeHourlyHours: number;  // 6. 振替＋時間休 (4.0h ＋ 登録された時間休の時間数)
   specialHourlyHours: number;  // 7. 特休＋時間休 (特休時間数 ＋ 時間休時間数)
   weekdayTripHours: number;    // 8. 平日の出張 (平日の出張のみ登録時間、終日は 7.75h / 7.5h)
@@ -797,8 +800,11 @@ export function calculateStaffMonthlyNonWorkingHours(
     specialLeaveHours: 0,
     hourlyLeaveHours: 0,
     summerLeaveHours: 0,
+    furikae775Hours: 0,
+    furikae75Hours: 0,
     furikae4Hours: 0,
     furikae375Hours: 0,
+    furikae35Hours: 0,
     furikaeHourlyHours: 0,
     specialHourlyHours: 0,
     weekdayTripHours: 0,
@@ -932,19 +938,37 @@ export function calculateStaffMonthlyNonWorkingHours(
         counted = true;
       }
     }
-    // 6. 振替4 (4.0h)
+    // 6-0. 振替7.75 (7.75h)
+    else if (['振替7.75', '振7.75'].includes(rawType)) {
+      addedHours = 7.75;
+      breakdown.furikae775Hours += 7.75;
+      counted = true;
+    }
+    // 6-1. 振替7.5 (7.50h)
+    else if (['振替7.5', '振7.5'].includes(rawType)) {
+      addedHours = 7.5;
+      breakdown.furikae75Hours += 7.5;
+      counted = true;
+    }
+    // 6-2. 振替4 (4.0h)
     else if (['振替4', '振4'].includes(rawType)) {
       addedHours = 4.0;
       breakdown.furikae4Hours += 4.0;
       counted = true;
     }
-    // 6-2. 振替3.75 (3.75h)
+    // 6-3. 振替3.75 (3.75h)
     else if (['振替3.75', '振3.75'].includes(rawType)) {
       const rawH = resolvedShift.hours ?? resolvedShift.details?.furikaeHours ?? resolvedShift.details?.duration ?? resolvedShift.details?.hours;
       const parsedH = (rawH !== undefined && rawH !== null && rawH !== '') ? parseFloat(String(rawH)) : null;
       const h = (parsedH !== null && !isNaN(parsedH) && parsedH > 0) ? parsedH : 3.75;
       addedHours = h;
       breakdown.furikae375Hours += h;
+      counted = true;
+    }
+    // 6-4. 振替3.5 (3.50h)
+    else if (['振替3.5', '振3.5'].includes(rawType)) {
+      addedHours = 3.5;
+      breakdown.furikae35Hours += 3.5;
       counted = true;
     }
     // 7. 振替＋時間休 (4.0h ＋ 登録された時間休の時間数)
@@ -1009,8 +1033,11 @@ export function calculateStaffMonthlyNonWorkingHours(
     breakdown.specialLeaveHours +
     breakdown.hourlyLeaveHours +
     breakdown.summerLeaveHours +
+    breakdown.furikae775Hours +
+    breakdown.furikae75Hours +
     breakdown.furikae4Hours +
     breakdown.furikae375Hours +
+    breakdown.furikae35Hours +
     breakdown.furikaeHourlyHours +
     breakdown.specialHourlyHours +
     breakdown.weekdayTripHours;
@@ -1292,15 +1319,27 @@ export function calculateStaffDailyNonWorkingHours(
       addedHours = HOURS_PER_DAY; // 7.75h
     }
   }
-  // 6. 振替4 (4.0h)
+  // 6-0. 振替7.75 (7.75h)
+  else if (['振替7.75', '振7.75'].includes(rawType)) {
+    addedHours = 7.75;
+  }
+  // 6-1. 振替7.5 (7.50h)
+  else if (['振替7.5', '振7.5'].includes(rawType)) {
+    addedHours = 7.5;
+  }
+  // 6-2. 振替4 (4.0h)
   else if (['振替4', '振4'].includes(rawType)) {
     addedHours = 4.0;
   }
-  // 6-2. 振替3.75 (3.75h)
+  // 6-3. 振替3.75 (3.75h)
   else if (['振替3.75', '振3.75'].includes(rawType)) {
     const rawH = resolvedShift.hours ?? resolvedShift.details?.furikaeHours ?? resolvedShift.details?.duration ?? resolvedShift.details?.hours;
     const parsedH = (rawH !== undefined && rawH !== null && rawH !== '') ? parseFloat(String(rawH)) : null;
     addedHours = (parsedH !== null && !isNaN(parsedH) && parsedH > 0) ? parsedH : 3.75;
+  }
+  // 6-4. 振替3.5 (3.50h)
+  else if (['振替3.5', '振3.5'].includes(rawType)) {
+    addedHours = 3.5;
   }
   // 7. 振替＋時間休 (4.0h ＋ 登録された時間休の時間数)
   else if (rawType === '振替＋時間休') {
