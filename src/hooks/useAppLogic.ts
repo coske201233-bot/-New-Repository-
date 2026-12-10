@@ -8,6 +8,7 @@ import { useShiftData } from './useShiftData';
 import { cloudStorage, markLocalMutation, isLocalMutationCooldownActive } from '../utils/cloudStorage';
 import { supabase, isSupabaseAuthReady as isSupabaseConfigured } from '../utils/supabase';
 import { deleteShiftRequest, updateRequestStatus, approveShiftRequest, bulkApproveShiftRequests, buildOptimisticShiftChanges } from '../utils/requestApi';
+import { getRelatedDatesForRequest } from '../utils/scheduleResolver';
 import { normalizeDateStr } from '../utils/dateUtils';
 import { recordAuditLog } from '../utils/auditLogger';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -526,19 +527,47 @@ export const useAppLogic = () => {
     // 1. 楽観的UI更新: 一括で requests と shifts を即時更新
     const allClearCriteria: { staffId?: string; staffName?: string; date: string }[] = [];
     const allUpsertShifts: any[] = [];
+    const allSupersededConflicts: { staffId?: string; staffName?: string; originalDate: string; targetDate: string; excludeId: string }[] = [];
 
     const targetItems = prevRequestsSnap.filter(r => r && idSet.has(String(r.id).replace(/['"]/g, '').trim()));
     targetItems.forEach(item => {
-      const { clearCriteria, upsertShifts } = buildOptimisticShiftChanges(item, 'approved', now);
+      const { clearCriteria, upsertShifts, supersededConflictDates } = buildOptimisticShiftChanges(item, 'approved', now);
       allClearCriteria.push(...clearCriteria);
       allUpsertShifts.push(...upsertShifts);
+      if (supersededConflictDates) allSupersededConflicts.push(supersededConflictDates);
     });
 
-    const nextRequests = prevRequestsSnap.map(r =>
-      r && idSet.has(String(r.id).replace(/['"]/g, '').trim())
-        ? { ...r, status: 'approved', updatedAt: now, details: { ...(r.details || {}), updatedAt: now } }
-        : r
-    );
+    const nextRequests = prevRequestsSnap.map(r => {
+      if (!r) return r;
+      const rCleanId = String(r.id || '').replace(/['"]/g, '').trim();
+      if (idSet.has(rCleanId)) {
+        return { ...r, status: 'approved', updatedAt: now, details: { ...(r.details || {}), updatedAt: now } };
+      }
+      if (allSupersededConflicts.length > 0 && r.type === '公休変更' && r.status === 'approved') {
+        const crStaffId = r.staff_id || r.staffId || r.user_id;
+        const crStaffName = r.staff_name || r.staffName;
+        const crOrig = normalizeDateStr(r.details?.originalDate || r.originalDate);
+        const crTarget = normalizeDateStr(r.details?.targetDate || r.targetDate || r.date);
+        const matchedConflict = allSupersededConflicts.find(c => {
+          if (rCleanId === c.excludeId) return false;
+          const isSameStaff = (c.staffId && crStaffId === c.staffId) || (c.staffName && crStaffName === c.staffName);
+          if (!isSameStaff) return false;
+          return (
+            (crOrig && (crOrig === c.originalDate || crOrig === c.targetDate)) ||
+            (crTarget && (crTarget === c.originalDate || crTarget === c.targetDate))
+          );
+        });
+        if (matchedConflict) {
+          if (rCleanId) req.registerLocalRequestMutation(rCleanId, 'superseded', now);
+          return {
+            ...r,
+            status: 'superseded',
+            details: { ...(r.details || {}), supersededAt: now, supersededBy: matchedConflict.excludeId },
+          };
+        }
+      }
+      return r;
+    });
     req.setRequests(nextRequests);
     req.persistRequestsImmediately(nextRequests);
 
@@ -594,12 +623,21 @@ export const useAppLogic = () => {
     req.persistRequestsImmediately(nextRequests);
 
     if (targetItem) {
-      shifts.removeLocalShifts([{
-        id: cleanId,
-        staffId: targetItem.staff_id || targetItem.staffId || targetItem.user_id,
-        staffName: targetItem.staff_name || targetItem.staffName,
-        date: targetItem.date,
-      }]);
+      const relatedDates = getRelatedDatesForRequest(targetItem);
+      const staffId = targetItem.staff_id || targetItem.staffId || targetItem.user_id;
+      const staffName = targetItem.staff_name || targetItem.staffName;
+      if (relatedDates.length > 0) {
+        shifts.removeLocalShifts(
+          relatedDates.map((d, idx) => ({
+            id: idx === 0 ? cleanId : undefined,
+            staffId,
+            staffName,
+            date: d,
+          }))
+        );
+      } else {
+        shifts.removeLocalShifts([{ id: cleanId, staffId, staffName, date: targetItem.date }]);
+      }
     } else {
       shifts.removeLocalShifts([{ id: cleanId }]);
     }
@@ -659,7 +697,19 @@ export const useAppLogic = () => {
     req.setRequests(nextRequests);
     req.persistRequestsImmediately(nextRequests);
 
-    if (updatedItem.date) {
+    const relatedRejectDates = getRelatedDatesForRequest(updatedItem);
+    if (relatedRejectDates.length > 0) {
+      const staffId = updatedItem.staff_id || updatedItem.staffId || updatedItem.user_id;
+      const staffName = updatedItem.staff_name || updatedItem.staffName;
+      shifts.removeLocalShifts(
+        relatedRejectDates.map((d, idx) => ({
+          id: idx === 0 ? cleanId : undefined,
+          staffId,
+          staffName,
+          date: d,
+        }))
+      );
+    } else if (updatedItem.date) {
       shifts.removeLocalShifts([{
         id: cleanId,
         staffId: updatedItem.staff_id || updatedItem.staffId || updatedItem.user_id,

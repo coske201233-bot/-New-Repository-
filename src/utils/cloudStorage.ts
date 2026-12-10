@@ -317,6 +317,7 @@ export const cloudStorage = {
         const validKeys = ['id', 'staffName', 'staffId', 'userId', 'staff_id', 'user_id', 'date', 'type', 'status', 'details', 'reason', 'createdAt'];
         
         const details = { ...(r.details || {}) };
+        if (r.updatedAt && !details.updatedAt) details.updatedAt = r.updatedAt;
         const isMan = r.isManual !== undefined ? !!r.isManual : (r.is_manual !== undefined ? !!r.is_manual : !String(r.id || '').startsWith('auto-'));
         if (r.isManual !== undefined || r.is_manual !== undefined) details.isManual = isMan;
         if (r.priority !== undefined) details.priority = r.priority;
@@ -376,6 +377,10 @@ export const cloudStorage = {
       // [V75.2] shiftsテーブルには updated_at カラムがないため除外する
       const validKeys = ['id', 'staff_id', 'staff_name', 'date', 'type', 'status', 'is_manual', 'hours', 'details', 'created_at'];
       validKeys.forEach(k => { if (s[k] !== undefined) obj[k] = s[k]; });
+      const shiftUpdatedAt = s.updatedAt || s.updated_at || s.details?.updatedAt;
+      if (shiftUpdatedAt) {
+        obj.details = { ...(obj.details || {}), updatedAt: shiftUpdatedAt };
+      }
       // id が UUID 形式でない場合 ("auto-..." 等) は正規の UUID を生成して 22P02 (400 Bad Request) を防止
       const rawId = String(obj.id || '').trim();
       obj.id = uuidRegex.test(rawId) ? rawId : genUuid();

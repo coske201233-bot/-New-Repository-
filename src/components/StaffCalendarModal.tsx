@@ -8,6 +8,13 @@ import { cloudStorage, markLocalMutation } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
 import { isAccountingYearStaff } from '../utils/leaveUtils';
+import {
+  ScheduleIndex,
+  createScheduleIndex,
+  resolveStaffDaySchedule,
+  normalizeScheduleStaffKey,
+  resolveRecordHours,
+} from '../utils/scheduleResolver';
 import { HourStepper } from './HourStepper';
 
 export interface MonthDay {
@@ -20,45 +27,14 @@ export interface MonthDay {
 const SHIFT_TYPES = ['出勤', 'カスタム', '公休', '夏季休暇', '時間休', '振替＋時間休', '振替7.75', '振替7.5', '振替4', '振替3.75', '振替3.5', '特休', '年休', '特休＋時間休', '出張', '空欄'];
 const HOUR_SELECTOR_TYPES = ['時間休', '特休', '特休＋時間休', '振替＋時間休', '出張'];
 
-export const normalizeStaffKey = (n: string) => (n || '').replace(/[\s\u3000\t\n\r()（）/／・.\-_]/g, '').replace(/公費/g, '').toUpperCase();
+export const normalizeStaffKey = normalizeScheduleStaffKey;
 
-export const getReqHours = (r: any): number => {
-  if (!r) return 0;
-  const h = r.hours;
-  const parsedH = parseFloat(String(h));
-  const rType = (r.type || '').trim();
-  const isFullDayLeaveType = ['年休', '有給休暇', '夏季休暇', '特休', '全休', '休暇', '欠勤', '年給', '有給', '出張'].includes(rType);
-
-  if (rType === '出張') {
-    const dur = r.details?.duration ?? r.details?.hours;
-    const parsedDur = parseFloat(String(dur));
-    if (h !== undefined && h !== null && h !== '' && !isNaN(parsedH) && parsedH > 0) return parsedH;
-    if (dur !== undefined && dur !== null && !isNaN(parsedDur) && parsedDur > 0) return parsedDur;
-    return 7.75;
-  }
-
-  if (rType === '振替7.75' || rType === '振7.75') return 7.75;
-  if (rType === '振替7.5' || rType === '振7.5') return 7.5;
-  if (rType === '振替4' || rType === '振4') return 4.0;
-  if (rType === '振替3.75' || rType === '振3.75') return 3.75;
-  if (rType === '振替3.5' || rType === '振3.5') return 3.5;
-
-  if (h !== undefined && h !== null && h !== '' && !isNaN(parsedH)) {
-    if (parsedH === 0 && isFullDayLeaveType) return 7.75;
-    return parsedH;
-  }
-
-  if (isFullDayLeaveType) return 7.75;
-  if (rType === '午前休') return 4.0;
-  if (rType === '午後休') return 3.75;
-
-  return 0;
-};
+export const getReqHours = (r: any, staff?: any): number => resolveRecordHours(r, staff);
 
 // --- [CALENDAR GRID COMPONENT (MEMOIZED)] ---
 interface CalendarGridProps {
   monthInfo: MonthDay[];
-  requestMap: Map<string, Map<string, any>>;
+  scheduleIndex: ScheduleIndex;
   selectedStaff: any;
   selectedDay: string | null;
   onDayPress: (d: MonthDay) => void;
@@ -66,7 +42,7 @@ interface CalendarGridProps {
 
 const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
   monthInfo,
-  requestMap,
+  scheduleIndex,
   selectedStaff,
   selectedDay,
   onDayPress,
@@ -89,9 +65,6 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
     return res;
   }, [monthInfo]);
 
-  const sId = String(selectedStaff?.id || '').trim();
-  const sName = normalizeStaffKey(selectedStaff?.name || '');
-  const emailPrefix = selectedStaff?.email ? selectedStaff.email.split('@')[0].toUpperCase() : null;
   const isFiscal = isAccountingYearStaff(selectedStaff);
   const defaultWorkH = isFiscal ? 7.5 : 7.75;
 
@@ -113,89 +86,76 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
             }
 
             const isSelected = selectedDay === d.dateStr;
-            const dayMap = requestMap.get(d.dateStr);
-            const rId = sId ? dayMap?.get(sId) : null;
-            const rName = sName ? dayMap?.get(sName) : null;
-            const rEmail = emailPrefix ? dayMap?.get(emailPrefix) : null;
-            const potentialReqs = [rId, rName, rEmail].filter(Boolean);
-            const req = potentialReqs.find(r => !['出勤', '日勤', '特別出勤', 'カスタム'].includes(r.type)) || potentialReqs[0];
+            const resolved = resolveStaffDaySchedule(selectedStaff, d.dateStr, scheduleIndex);
+            const rType = resolved.type;
+            const h = resolved.hours;
+            const req = resolved.record;
 
             let displayLabel = '';
             let labelColor = 'white';
 
-            if (req) {
-              const h = getReqHours(req);
-              const rType = (req.type || '').trim();
-              const customName = req.customType || req.details?.customType;
-
-              if (['出勤', '日勤'].includes(rType)) {
-                displayLabel = '出勤';
-                labelColor = '#38bdf8';
-              } else if (rType === '出張') {
-                const tripName = req.customTitle || req.customType || req.details?.customTitle || req.details?.customType || (req.details?.note && !['出張', '手動割当', '管理画面よりクイック変更', '管理画面より更新'].includes(req.details?.note) ? req.details?.note : '');
-                const displayH = (h && h > 0) ? h : (req.details?.duration ?? req.details?.hours ?? defaultWorkH);
-                if (tripName) {
-                  const shortTrip = tripName.length > 3 ? tripName.slice(0, 3) : tripName;
-                  displayLabel = `${shortTrip}(${displayH}h)`;
-                } else {
-                  displayLabel = `出張(${displayH}h)`;
-                }
-                labelColor = '#f97316';
-              } else if (rType === 'カスタム' || (rType !== '出張' && customName)) {
-                const cName = customName || 'カスタム';
-                displayLabel = cName.length > 3 ? cName.slice(0, 3) : cName;
-                labelColor = '#38bdf8';
-              } else if (rType === '特別出勤') {
-                displayLabel = '特出';
-                labelColor = '#38bdf8';
-              } else if (rType === '公休') {
-                displayLabel = '公休';
-                labelColor = '#ef4444';
-              } else if (rType === '夏季休暇') {
-                displayLabel = '夏季';
-                labelColor = '#ef4444';
-              } else if (['年休', '有給休暇', '年給', '有給'].includes(rType)) {
-                displayLabel = '年休';
-                labelColor = '#ef4444';
-              } else if (rType === '振替7.75' || rType === '振7.75') {
-                displayLabel = '振7.75';
-                labelColor = '#ef4444';
-              } else if (rType === '振替7.5' || rType === '振7.5') {
-                displayLabel = '振7.5';
-                labelColor = '#ef4444';
-              } else if (rType === '振替4' || rType === '振4') {
-                displayLabel = '振4';
-                labelColor = '#ef4444';
-              } else if (rType === '振替3.75' || rType === '振3.75') {
-                displayLabel = '振3.75';
-                labelColor = '#ef4444';
-              } else if (rType === '振替3.5' || rType === '振3.5') {
-                displayLabel = '振3.5';
-                labelColor = '#ef4444';
-              } else if (rType === '特休＋時間休') {
-                const sp = req.details?.specialHours ?? 0;
-                const hr = req.details?.hourlyHours ?? 0;
-                displayLabel = `特${sp}+${hr}`;
-                labelColor = '#ef4444';
-              } else if (rType === '振替＋時間休') {
-                const hr = req.details?.hourlyHours ?? (req.hours ? Math.max(0, req.hours - 4) : 0);
-                displayLabel = hr > 0 ? `振+時${hr}` : '振＋時';
-                labelColor = '#ef4444';
-              } else if (['時間休', '時間給', '特休', '午前休', '午後休'].includes(rType)) {
-                displayLabel = `${rType.charAt(0)}(${h}h)`;
-                labelColor = '#ef4444';
+            if (rType === '出勤' || rType === '日勤') {
+              displayLabel = '出勤';
+              labelColor = '#38bdf8';
+            } else if (rType === '休日出勤') {
+              displayLabel = '休出';
+              labelColor = '#38bdf8';
+            } else if (rType === '出張') {
+              const tripName = resolved.tripTitle || '';
+              const displayH = (h && h > 0) ? h : defaultWorkH;
+              if (tripName) {
+                const shortTrip = tripName.length > 3 ? tripName.slice(0, 3) : tripName;
+                displayLabel = `${shortTrip}(${displayH}h)`;
               } else {
-                displayLabel = rType.slice(0, 2);
-                if (['公休', '欠勤', '休暇', '全休'].includes(rType)) labelColor = '#ef4444';
+                displayLabel = `出張(${displayH}h)`;
               }
+              labelColor = '#f97316';
+            } else if (rType === '特別出勤') {
+              displayLabel = '特出';
+              labelColor = '#38bdf8';
+            } else if (resolved.isCustomWork) {
+              const cName = resolved.customType || 'カスタム';
+              displayLabel = cName.length > 3 ? cName.slice(0, 3) : cName;
+              labelColor = '#38bdf8';
+            } else if (rType === '公休') {
+              displayLabel = '公休';
+              labelColor = '#ef4444';
+            } else if (rType === '夏季休暇' || rType === '夏期休暇' || rType === '夏休') {
+              displayLabel = '夏季';
+              labelColor = '#ef4444';
+            } else if (['年休', '有給休暇', '年給', '有給', '有休'].includes(rType)) {
+              displayLabel = '年休';
+              labelColor = '#ef4444';
+            } else if (rType === '振替7.75' || rType === '振7.75') {
+              displayLabel = '振7.75';
+              labelColor = '#ef4444';
+            } else if (rType === '振替7.5' || rType === '振7.5') {
+              displayLabel = '振7.5';
+              labelColor = '#ef4444';
+            } else if (rType === '振替4' || rType === '振4') {
+              displayLabel = '振4';
+              labelColor = '#ef4444';
+            } else if (rType === '振替3.75' || rType === '振3.75') {
+              displayLabel = '振3.75';
+              labelColor = '#ef4444';
+            } else if (rType === '振替3.5' || rType === '振3.5') {
+              displayLabel = '振3.5';
+              labelColor = '#ef4444';
+            } else if (rType === '特休＋時間休') {
+              const sp = req?.details?.specialHours ?? 0;
+              const hr = req?.details?.hourlyHours ?? 0;
+              displayLabel = `特${sp}+${hr}`;
+              labelColor = '#ef4444';
+            } else if (rType === '振替＋時間休') {
+              const hr = req?.details?.hourlyHours ?? (req?.hours ? Math.max(0, req.hours - 4) : 0);
+              displayLabel = hr > 0 ? `振+時${hr}` : '振＋時';
+              labelColor = '#ef4444';
+            } else if (['時間休', '時間給', '時間給2', '特休', '午前休', '午後休'].includes(rType)) {
+              displayLabel = `${rType.charAt(0)}(${h}h)`;
+              labelColor = '#ef4444';
             } else {
-              const dDate = new Date(d.dateStr);
-              const dtype = getDayType(dDate);
-              if (dtype === 'weekday') {
-                displayLabel = '出勤';
-                labelColor = '#38bdf8';
-              } else {
-                displayLabel = '公休';
+              displayLabel = rType.slice(0, 2);
+              if (resolved.category === 'off' || ['公休', '欠勤', '休暇', '全休', '研修'].includes(rType)) {
                 labelColor = '#ef4444';
               }
             }
@@ -249,7 +209,8 @@ export interface StaffCalendarModalProps {
   isAdminAuthenticated?: boolean;
   profile: any;
   onDeleteRequest?: (id: string) => void;
-  requestMap: Map<string, Map<string, any>>;
+  scheduleIndex?: ScheduleIndex;
+  requestMap?: Map<string, Map<string, any>>;
   leaveStats: { workDays: number; holidayWorkDays: number; leaveHours: string };
 }
 
@@ -270,7 +231,7 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
   isAdminAuthenticated,
   profile,
   onDeleteRequest,
-  requestMap,
+  scheduleIndex: externalScheduleIndex,
   leaveStats,
 }) => {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
@@ -281,6 +242,13 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
   const [specialHours, setSpecialHours] = useState(1.0);
   const [hourlyHours, setHourlyHours] = useState(1.0);
   const [isSaving, setIsSaving] = useState(false);
+
+  // 親から共通インデックスが渡されない場合でも同一ロジックでフォールバック構築（Hooks順序厳守）
+  const fallbackScheduleIndex = useMemo(
+    () => (externalScheduleIndex ? null : createScheduleIndex(requests, shifts, selectedStaff ? [selectedStaff] : [])),
+    [externalScheduleIndex, requests, shifts, selectedStaff]
+  );
+  const scheduleIndex = externalScheduleIndex || fallbackScheduleIndex!;
 
   // 上限所定労働時間の計算 (会計年度または助手: 7.5h, その他通常職員: 7.75h)
   const isFiscal = isAccountingYearStaff(selectedStaff);
@@ -303,39 +271,34 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
     if (!d || d.empty) return;
     setSelectedDay(d.dateStr);
 
-    const sId = String(selectedStaff?.id || '').trim();
-    const sName = normalizeStaffKey(selectedStaff?.name || '');
-    const emailPrefix = selectedStaff?.email ? selectedStaff.email.split('@')[0].toUpperCase() : null;
-    const dayMap = requestMap.get(d.dateStr);
-
-    const rId = sId ? dayMap?.get(sId) : null;
-    const rName = sName ? dayMap?.get(sName) : null;
-    const rEmail = emailPrefix ? dayMap?.get(emailPrefix) : null;
-    const potentialReqs = [rId, rName, rEmail].filter(Boolean);
-    const existing = potentialReqs.find(r => !['出勤', '日勤'].includes(r.type)) || potentialReqs[0];
-
+    const resolved = resolveStaffDaySchedule(selectedStaff, d.dateStr, scheduleIndex);
+    const existing = resolved.record;
     const defaultH = maxWorkingHours;
 
     if (existing) {
-      const isTrip = existing.type === '出張';
-      const existingCustom = !isTrip ? (existing.customType || existing.details?.customType || (existing.type === '特別出勤' ? '特別出勤' : '')) : '';
-      const existingTrip = isTrip ? (existing.customTitle || existing.customType || existing.details?.customTitle || existing.details?.customType || (existing.details?.note && !['出張', '手動割当', '管理画面よりクイック変更', '管理画面より更新'].includes(existing.details?.note) ? existing.details?.note : '')) : '';
+      const isTrip = resolved.type === '出張';
+      const existingCustom = !isTrip ? (resolved.customType || '') : '';
+      const existingTrip = isTrip ? (resolved.tripTitle || '') : '';
 
       setStaffCustomTitle(existingCustom);
       setStaffTripTitle(existingTrip);
-      setSelectedType(existing.type === '特別出勤' ? 'カスタム' : ((existing.type === '日勤' || existing.type === '出勤') ? '出勤' : existing.type));
-      setSelectedHours(getReqHours(existing) || (isTrip ? defaultH : 1.0));
+      setSelectedType(
+        resolved.type === '特別出勤'
+          ? 'カスタム'
+          : (['日勤', '出勤', '休日出勤'].includes(resolved.type) ? '出勤' : resolved.type)
+      );
+      setSelectedHours(resolved.hours || (isTrip ? defaultH : 1.0));
       setSpecialHours(existing.details?.specialHours || 1.0);
-      setHourlyHours(existing.details?.hourlyHours || (existing.type === '振替＋時間休' && existing.hours ? Math.max(0.25, existing.hours - 4.0) : 1.0));
+      setHourlyHours(existing.details?.hourlyHours || (resolved.type === '振替＋時間休' && existing.hours ? Math.max(0.25, existing.hours - 4.0) : 1.0));
     } else {
       setStaffCustomTitle('');
       setStaffTripTitle('');
-      setSelectedType('出勤');
+      setSelectedType(resolved.type === '公休' ? '公休' : '出勤');
       setSelectedHours(1.0);
       setSpecialHours(1.0);
       setHourlyHours(1.0);
     }
-  }, [selectedStaff, requestMap, maxWorkingHours]);
+  }, [selectedStaff, scheduleIndex, maxWorkingHours]);
 
   const handleDeleteCurrentDay = useCallback(async (showConfirm = true) => {
     if (!selectedDay || !selectedStaff || isSaving) return;
@@ -343,15 +306,23 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
     const emailPrefix = selectedStaff.email ? selectedStaff.email.split('@')[0].toUpperCase() : null;
     const targetDay = selectedDay;
     const targetStaff = selectedStaff;
-    const existing = requests.filter((r: any) => r && (
-      (String(r.staffId || r.staff_id) === String(targetStaff.id) || normalizeStaffKey(r.staffName || r.staff_name) === sT || (emailPrefix && normalizeStaffKey(r.staffName || r.staff_name) === emailPrefix))
-      && normalizeDateStr(r.date) === normalizeDateStr(targetDay)
-    ) && r.status !== 'deleted');
+    const targetId = String(targetStaff.id || '').trim();
+    const targetUserId = String(targetStaff.user_id || targetStaff.userId || '').trim();
+    const isTargetStaffRec = (r: any) => {
+      if (!r) return false;
+      const rId = String(r.staffId || r.staff_id || r.userId || r.user_id || '').trim();
+      const rName = normalizeStaffKey(r.staffName || r.staff_name || '');
+      return (
+        (!!targetId && rId === targetId) ||
+        (!!targetUserId && rId === targetUserId) ||
+        (!!sT && rName === sT) ||
+        (!!emailPrefix && rName === emailPrefix)
+      );
+    };
 
-    const hasShiftRecord = (shifts || []).some((s: any) => s && (
-      (String(s.staff_id || s.staffId) === String(targetStaff.id) || normalizeStaffKey(s.staff_name || s.staffName) === sT)
-      && normalizeDateStr(s.date) === normalizeDateStr(targetDay)
-    ));
+    const existing = requests.filter((r: any) => r && isTargetStaffRec(r) && normalizeDateStr(r.date) === normalizeDateStr(targetDay) && r.status !== 'deleted');
+
+    const hasShiftRecord = (shifts || []).some((s: any) => s && isTargetStaffRec(s) && normalizeDateStr(s.date) === normalizeDateStr(targetDay));
 
     if (existing.length === 0 && !hasShiftRecord) {
       if (showConfirm) Alert.alert('情報', '削除する予定がありません。');
@@ -367,18 +338,12 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
       markLocalMutation(5000);
 
       // 1. 楽観的UI更新: requests と shifts の両方から対象日のレコードを即座に除外
-      setRequests((prev: any[]) => prev.filter((r: any) => !(r && (
-        (String(r.staffId || r.staff_id) === cleanStaffId || normalizeStaffKey(r.staffName || r.staff_name) === sT || (emailPrefix && normalizeStaffKey(r.staffName || r.staff_name) === emailPrefix))
-        && normalizeDateStr(r.date) === normalizeDateStr(targetDay)
-      ))));
+      setRequests((prev: any[]) => prev.filter((r: any) => !(isTargetStaffRec(r) && normalizeDateStr(r.date) === normalizeDateStr(targetDay))));
 
       if (removeLocalShifts) {
         removeLocalShifts([{ staffId: cleanStaffId, staffName: targetStaff.name, date: targetDay }]);
       } else if (setShifts) {
-        setShifts((prev: any[]) => prev.filter((s: any) => !(s && (
-          (String(s.staff_id || s.staffId) === cleanStaffId || normalizeStaffKey(s.staff_name || s.staffName) === sT)
-          && normalizeDateStr(s.date) === normalizeDateStr(targetDay)
-        ))));
+        setShifts((prev: any[]) => prev.filter((s: any) => !(isTargetStaffRec(s) && normalizeDateStr(s.date) === normalizeDateStr(targetDay))));
       }
 
       setSelectedType('出勤');
@@ -403,6 +368,15 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
               Promise.resolve(
                 supabase.from('shifts').delete()
                   .eq('staff_id', cleanStaffId)
+                  .eq('date', targetDay)
+              )
+            );
+          }
+          if (targetStaff.name) {
+            deleteTasks.push(
+              Promise.resolve(
+                supabase.from('shifts').delete()
+                  .eq('staff_name', targetStaff.name)
                   .eq('date', targetDay)
               )
             );
@@ -491,24 +465,24 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
                         ? 3.5
                         : (HOUR_SELECTOR_TYPES.includes(type) ? selectedHours : null),
       details: isCustom
-        ? { note: customName, customType: customName, isCustomWork: true, isManual: true }
+        ? { note: customName, customType: customName, isCustomWork: true, isManual: true, updatedAt: now }
         : isTrip
-          ? { note: tripTitle || '出張', customTitle: tripTitle, customType: tripTitle, duration: tripHours, hours: tripHours, isManual: true }
+          ? { note: tripTitle || '出張', customTitle: tripTitle, customType: tripTitle, duration: tripHours, hours: tripHours, isManual: true, updatedAt: now }
           : type === '特休＋時間休'
-            ? { note: '管理画面より更新', specialHours, hourlyHours, isManual: true }
+            ? { note: '管理画面より更新', specialHours, hourlyHours, isManual: true, updatedAt: now }
             : type === '振替＋時間休'
-              ? { note: '管理画面より更新', furikaeHours: 4.0, hourlyHours, isManual: true }
+              ? { note: '管理画面より更新', furikaeHours: 4.0, hourlyHours, isManual: true, updatedAt: now }
               : (type === '振替7.75' || type === '振7.75')
-                ? { note: '振替7.75時間', furikaeHours: 7.75, duration: 7.75, hours: 7.75, isManual: true }
+                ? { note: '振替7.75時間', furikaeHours: 7.75, duration: 7.75, hours: 7.75, isManual: true, updatedAt: now }
                 : (type === '振替7.5' || type === '振7.5')
-                  ? { note: '振替7.5時間', furikaeHours: 7.5, duration: 7.5, hours: 7.5, isManual: true }
+                  ? { note: '振替7.5時間', furikaeHours: 7.5, duration: 7.5, hours: 7.5, isManual: true, updatedAt: now }
                   : (type === '振替4' || type === '振4')
-                    ? { note: '振替4時間', furikaeHours: 4.0, isManual: true }
+                    ? { note: '振替4時間', furikaeHours: 4.0, isManual: true, updatedAt: now }
                     : (type === '振替3.75' || type === '振3.75')
-                      ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true }
+                      ? { note: '振替3.75時間', furikaeHours: 3.75, duration: 3.75, hours: 3.75, isManual: true, updatedAt: now }
                       : (type === '振替3.5' || type === '振3.5')
-                        ? { note: '振替3.5時間', furikaeHours: 3.5, duration: 3.5, hours: 3.5, isManual: true }
-                        : { note: '管理画面より更新', isManual: true },
+                        ? { note: '振替3.5時間', furikaeHours: 3.5, duration: 3.5, hours: 3.5, isManual: true, updatedAt: now }
+                        : { note: '管理画面より更新', isManual: true, updatedAt: now },
       status: 'approved',
       createdAt: now,
       updatedAt: now,
@@ -519,14 +493,26 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
 
     const sT = normalizeStaffKey(targetStaff.name);
     const emailPrefix = targetStaff.email ? targetStaff.email.split('@')[0].toUpperCase() : null;
+    const targetId = String(targetStaff.id || '').trim();
+    const targetUserId = String(targetStaff.user_id || targetStaff.userId || '').trim();
+    const isTargetStaffRec = (r: any) => {
+      if (!r) return false;
+      const rId = String(r.staffId || r.staff_id || r.userId || r.user_id || '').trim();
+      const rName = normalizeStaffKey(r.staffName || r.staff_name || '');
+      return (
+        (!!targetId && rId === targetId) ||
+        (!!targetUserId && rId === targetUserId) ||
+        (!!sT && rName === sT) ||
+        (!!emailPrefix && rName === emailPrefix)
+      );
+    };
 
     markLocalMutation(5000);
 
     // 1. 楽観的UI更新: requests と shifts のメモリ上ステートを即座に更新（0ms即時反映）
     setRequests((prev: any[]) => {
       const without = prev.filter((r: any) => r && !(
-        (String(r.staffId || r.staff_id) === String(targetStaff.id) || normalizeStaffKey(r.staffName || r.staff_name) === sT || (emailPrefix && normalizeStaffKey(r.staffName || r.staff_name) === emailPrefix))
-        && normalizeDateStr(r.date) === normalizeDateStr(targetDay)
+        isTargetStaffRec(r) && normalizeDateStr(r.date) === normalizeDateStr(targetDay)
       ));
       return [newReq, ...without];
     });
@@ -550,8 +536,7 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
     } else if (setShifts) {
       setShifts((prev: any[]) => {
         const without = prev.filter((s: any) => s && !(
-          (String(s.staff_id || s.staffId) === String(targetStaff.id) || normalizeStaffKey(s.staff_name || s.staffName) === sT)
-          && normalizeDateStr(s.date) === normalizeDateStr(targetDay)
+          isTargetStaffRec(s) && normalizeDateStr(s.date) === normalizeDateStr(targetDay)
         ));
         return [...without, newShiftRecord];
       });
@@ -594,39 +579,26 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
     try {
       const year = activeDate.getFullYear();
       const month = activeDate.getMonth() + 1;
-      const sId = String(selectedStaff.id || '').trim();
-      const sName = normalizeStaffKey(selectedStaff.name);
-      const emailPrefix = selectedStaff.email ? selectedStaff.email.split('@')[0].toUpperCase() : null;
       const dayNames = ['日', '月', '火', '水', '木', '金', '土'];
-      const currentMonthKey = `${year}-${String(month).padStart(2, '0')}`;
 
       let rowsHtml = '';
       monthInfo.forEach((d: MonthDay) => {
         if (d.empty) return;
-        const dateKey = normalizeDateStr(d.dateStr);
-        const dayMap = requestMap.get(dateKey);
-
-        const rId = sId ? dayMap?.get(sId) : null;
-        const rName = sName ? dayMap?.get(sName) : null;
-        const rEmail = emailPrefix ? dayMap?.get(emailPrefix) : null;
-        const potentialReqs = [rId, rName, rEmail].filter(Boolean);
-        const r = potentialReqs[0] || null;
-
-        let type = '';
+        const resolved = resolveStaffDaySchedule(selectedStaff, d.dateStr, scheduleIndex);
+        const r = resolved.record;
+        const type = resolved.type;
+        const h = resolved.hours;
         const dDate = new Date(d.dateStr.replace(/-/g, '/'));
-        const dtype = getDayType(dDate);
-        const isNoHoliday = (dtype !== 'weekday') && (selectedStaff.monthlyNoHoliday?.[currentMonthKey] ?? selectedStaff.noHoliday);
 
-        if (r && r.type) {
-          type = String(r.type).trim();
-        } else {
-          type = (dtype === 'weekday' || isNoHoliday) ? '出勤' : '公休';
-        }
-
-        const h = r ? getReqHours(r) : 0;
         let shiftDisplay = type;
         if (type === '出勤' || type === '日勤') {
           shiftDisplay = '出勤';
+        } else if (type === '休日出勤') {
+          shiftDisplay = '休日出勤';
+        } else if (resolved.isCustomWork) {
+          shiftDisplay = resolved.customType || type;
+        } else if (type === '出張') {
+          shiftDisplay = `${resolved.tripTitle || '出張'}(${h}h)`;
         } else if (type === '特休＋時間休') {
           const spHrs = r?.details?.specialHours ?? 0;
           const hrHrs = r?.details?.hourlyHours ?? 0;
@@ -674,7 +646,7 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
       console.error('Print Error:', e);
       Alert.alert('エラー', 'データの生成中に問題が発生しました。');
     }
-  }, [activeDate, selectedStaff, monthInfo, requestMap]);
+  }, [activeDate, selectedStaff, monthInfo, scheduleIndex]);
 
   if (!visible) return null;
 
@@ -739,7 +711,7 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
             {/* Memoized Calendar Grid */}
             <CalendarGrid
               monthInfo={monthInfo}
-              requestMap={requestMap}
+              scheduleIndex={scheduleIndex}
               selectedStaff={selectedStaff}
               selectedDay={selectedDay}
               onDayPress={handleDayPress}

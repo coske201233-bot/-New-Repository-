@@ -9,6 +9,11 @@ import { cloudStorage, markLocalMutation } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
 import { checkIsAdmin } from '../utils/authUtils';
+import {
+  createScheduleIndex,
+  resolveStaffDaySchedule,
+  normalizeScheduleStaffKey,
+} from '../utils/scheduleResolver';
 
 const getSeasonalTheme = (month: number) => {
   const themes: Record<number, { icon: string, color: string }> = {
@@ -52,16 +57,6 @@ interface CalendarScreenProps {
 // ─────────────────────────────────────────────
 // [BUILD: VERSION 55.0 - UNIFIED SYNC LOGIC]
 // ─────────────────────────────────────────────
-
-const extractUuid = (idStr: string): string | null => {
-  if (!idStr) return null;
-  const parts = idStr.split('-');
-  // auto-UUID-DATE-... または m-UUID-DATE-... 形式 (1 + 5 + ...)
-  if (parts.length >= 6) return parts.slice(1, 6).join('-');
-  // レガシーな5連IDへの対応
-  if (parts.length === 5 && !idStr.includes('req-')) return idStr;
-  return null;
-};
 
 export const CalendarScreen: React.FC<any> = ({ 
   requests, setRequests,
@@ -107,7 +102,7 @@ export const CalendarScreen: React.FC<any> = ({
     }
   }, [currentMonthKey]);
 
-  const normalize = (n: string) => (n || '').replace(/[\s\u3000\t\n\r()（）/／・.\-_]/g, '').replace(/公費/g, '').toUpperCase();
+  const normalize = normalizeScheduleStaffKey;
 
   const normalizeDate = (d: string) => {
     if (!d) return '';
@@ -117,343 +112,59 @@ export const CalendarScreen: React.FC<any> = ({
     return `${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
   };
 
-  // O(1) スタッフルックアップ辞書（全レコード走査時の O(N*S) 線形探索を排除）
-  const staffLookup = React.useMemo(() => {
-    const byId = new Map<string, any>();
-    const byName = new Map<string, any>();
-    let sakumaUuid = '';
-    (staffList || []).forEach((s: any) => {
-      if (!s) return;
-      const ids = [s.id, s.userId, s.user_id, s.staff_id, s.staffId].filter(Boolean);
-      ids.forEach((idVal: any) => byId.set(String(idVal).trim(), s));
-      if (s.name) {
-        byName.set(normalize(s.name), s);
-        if (!sakumaUuid && String(s.name).replace(/\s/g, '').includes('佐久間')) {
-          sakumaUuid = s.id || '';
-        }
-      }
-    });
-    return { byId, byName, sakumaUuid };
-  }, [staffList]);
-
-  // [V77.0] 月別インデックス（YYYY-MM -> 有効レコード配列）を事前に構築（月移動時は O(1) で当月分のみ取得）
-  const monthlyDataIndex = React.useMemo(() => {
-    const pendingOrRejectedOrDeletedIds = new Set<string>();
-    const reqList = Array.isArray(requests) ? requests : [];
-    for (let i = 0; i < reqList.length; i++) {
-      const r = reqList[i];
-      if (!r) continue;
-      const st = r.status;
-      if (
-        st === 'pending' || st === '申請中' ||
-        st === 'rejected' || st === '却下' ||
-        st === 'deleted' || st === '削除' ||
-        st === 'superseded'
-      ) {
-        pendingOrRejectedOrDeletedIds.add(String(r.id));
-      }
-    }
-
-    const byMonth = new Map<string, any[]>();
-    const pushIfValid = (r: any) => {
-      if (!r || !r.date) return;
-
-      // 🚨 吉田のゴーストデータ（6月11日と7月1日の時間休3.75h）を強制スルー
-      const sId = r.staff_id || r.staffId || r.userId || r.user_id || '';
-      const isYoshida = sId === 'f003cc8e-2e9a-4cb0-8e1f-5c0bb03d024e' || r.staff_name === '吉田' || r.staffName === '吉田';
-      const isGhostDate = r.date === '2026-06-11' || r.date === '2026-07-01';
-      const rawH = r.hours ?? r.details?.duration ?? r.details?.hours;
-      if (isYoshida && isGhostDate && parseFloat(String(rawH)) === 3.75 && r.type !== '振替3.75' && r.type !== '振3.75') {
-        return;
-      }
-
-      const st = r.status;
-      if (
-        st === 'pending' || st === '申請中' ||
-        st === 'rejected' || st === '却下' ||
-        st === 'deleted' || st === '削除' ||
-        st === 'superseded'
-      ) return;
-      if (pendingOrRejectedOrDeletedIds.has(String(r.id))) return;
-
-      const dateKey = normalizeDate(String(r.date));
-      if (!dateKey || dateKey.length < 7) return;
-      const ym = dateKey.slice(0, 7);
-      let bucket = byMonth.get(ym);
-      if (!bucket) {
-        bucket = [];
-        byMonth.set(ym, bucket);
-      }
-      bucket.push(r);
-    };
-
-    for (let i = 0; i < reqList.length; i++) pushIfValid(reqList[i]);
-    const shiftList = Array.isArray(shifts) ? shifts : [];
-    for (let i = 0; i < shiftList.length; i++) pushIfValid(shiftList[i]);
-
-    return byMonth;
-  }, [requests, shifts]);
-
-  // [V77.0] 表示対象月（currentMonthPrefix: YYYY-MM）のみを O(当月件数) でマップ構築（月移動を爆速化）
-  const requestMap = React.useMemo(() => {
-    const map = new Map<string, Map<string, any>>();
-    const monthRecords = monthlyDataIndex.get(currentMonthPrefix);
-    if (!monthRecords || monthRecords.length === 0) return map;
-
-    const OFF_TYPE_SET = new Set([
-      '公休', '年休', '有給休暇', '夏季休暇', '特休', '休暇', '欠勤', '研修', '出張',
-      '振替＋時間休', '振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '時間休', '時間給', '全休', '年給', '有給', '午前休', '午後休'
-    ]);
-
-    const isManualEntry = (rec: any) => {
-      if (!rec) return false;
-      if (rec.is_manual === true || rec.isManual === true || rec.details?.isManual === true) return true;
-      if (rec.is_manual === false || rec.isManual === false || rec.details?.isManual === false || rec.details?.isAuto === true) return false;
-      const idStr = String(rec.id || '');
-      return idStr.startsWith('m-') || idStr.startsWith('manual-') || idStr.startsWith('req-');
-    };
-
-    const getTime = (i: any) => {
-      const t = i.updatedAt || i.updated_at || i.createdAt || i.created_at || 0;
-      return typeof t === 'string' ? new Date(t).getTime() : (typeof t === 'number' ? t : 0);
-    };
-
-    for (let idx = 0; idx < monthRecords.length; idx++) {
-      const r = monthRecords[idx];
-      const dateKey = normalizeDate(String(r.date));
-      if (!dateKey) continue;
-      let dayMap = map.get(dateKey);
-      if (!dayMap) {
-        dayMap = new Map<string, any>();
-        map.set(dateKey, dayMap);
-      }
-
-      const extractedId = extractUuid(r.id);
-      const rawId = String(r.staff_id || r.staffId || r.user_id || r.userId || extractedId || '').trim();
-      const sName = normalize(r.staffName || r.staff_name || '');
-
-      const staffEntry = (rawId && staffLookup.byId.get(rawId)) || (sName && staffLookup.byName.get(sName)) || null;
-      const resolvedId = staffEntry?.id || rawId || (sName ? `name_${sName}` : '');
-      if (!resolvedId) continue;
-
-      const normalizedReq = {
-        ...r,
-        staff_id: staffEntry?.id || r.staff_id || r.staffId || resolvedId,
-        staffId: staffEntry?.id || r.staffId || r.staff_id || resolvedId,
-        staffName: staffEntry?.name || r.staffName || r.staff_name || '',
-        staff_name: staffEntry?.name || r.staff_name || r.staffName || ''
-      };
-
-      const setKeyWithPriority = (key: string) => {
-        const existing = dayMap!.get(key);
-        let isBetter = false;
-        if (!existing) {
-          isBetter = true;
-        } else {
-          const isManNew = isManualEntry(normalizedReq);
-          const wasManOld = isManualEntry(existing);
-          const isOffNew = OFF_TYPE_SET.has(normalizedReq.type);
-          const isOffOld = OFF_TYPE_SET.has(existing.type);
-
-          if (isManNew && !wasManOld) {
-            isBetter = true;
-          } else if (!isManNew && wasManOld) {
-            isBetter = false;
-          } else if (isManNew && wasManOld) {
-            const timeDiff = getTime(normalizedReq) - getTime(existing);
-            isBetter = timeDiff !== 0 ? timeDiff > 0 : true;
-          } else {
-            isBetter = isOffNew && !isOffOld;
-          }
-        }
-
-        if (isBetter) {
-          dayMap!.set(key, normalizedReq);
-        }
-      };
-
-      setKeyWithPriority(resolvedId);
-      if (staffEntry?.id && staffEntry.id !== resolvedId) {
-        setKeyWithPriority(staffEntry.id);
-      }
-      if (staffEntry?.name) {
-        setKeyWithPriority(`name_${normalize(staffEntry.name)}`);
-      }
-      if (sName) {
-        setKeyWithPriority(`name_${sName}`);
-      }
-    }
-
-    return map;
-  }, [monthlyDataIndex, currentMonthPrefix, staffLookup]);
+  // 【Single Source of Truth】個人カレンダーと100%同一の共通予定インデックスを構築
+  const scheduleIndex = React.useMemo(
+    () => createScheduleIndex(requests, shifts, staffList),
+    [requests, shifts, staffList]
+  );
 
   const isPrivileged = ((checkIsAdmin(undefined, profile) || isAdminAuthenticated) && !staffViewMode);
   const isAdmin = isPrivileged;
 
   const getDetailedDayInfo = (date: Date) => {
-      const dateStr = normalizeDate(getDateStr(date)); // YYYY-MM-DD (正規化)
-      const dayType = getDayType(date);
+    const dateStr = normalizeDate(getDateStr(date)); // YYYY-MM-DD (正規化)
+    const working: any[] = [];
+    const off: any[] = [];
 
-      const working: any[] = [];
-      const off: any[] = [];
+    (staffList || []).forEach(staff => {
+      if (!staff || !staff.name) return;
 
-      (staffList || []).forEach(staff => {
-        if (!staff || !staff.name) return;
-        
-        const status = staff.status?.trim() || '通常';
-        const start = (staff.leave_start_date || staff.leaveStartDate || '').trim();
-        const end = (staff.leave_end_date || staff.leaveEndDate || '').trim();
-        const isLeavePeriod = (start && end) ? (start <= dateStr && dateStr <= end) : start ? (start <= dateStr) : end ? (dateStr <= end) : true;
-        const isInactive = (status === '長期休暇' && isLeavePeriod) || status === '入職前';
-        if (isInactive) return;
+      const status = staff.status?.trim() || '通常';
+      const start = (staff.leave_start_date || staff.leaveStartDate || '').trim();
+      const end = (staff.leave_end_date || staff.leaveEndDate || '').trim();
+      const isLeavePeriod = (start && end) ? (start <= dateStr && dateStr <= end) : start ? (start <= dateStr) : end ? (dateStr <= end) : true;
+      const isInactive = (status === '長期休暇' && isLeavePeriod) || status === '入職前';
+      if (isInactive) return;
 
-        const jobType = staff.jobType || staff.profession || '';
-        const placement = staff.placement || '';
-        const role = staff.role || staff.position || '';
+      const resolved = resolveStaffDaySchedule(staff, date, scheduleIndex);
+      const item = {
+        staff,
+        type: resolved.type,
+        customType: resolved.customType,
+        customTitle: resolved.tripTitle,
+        requestId: resolved.requestId,
+        isManual: resolved.isManual,
+        isHomeVisit: resolved.isHomeVisit,
+        isAssistant: resolved.isAssistant,
+        isExceptionTransfer: resolved.isExceptionTransfer,
+        status: resolved.status,
+        hours: resolved.hours,
+        details: resolved.details,
+        rawItem: resolved.record || resolved,
+        date: resolved.dateStr,
+      };
 
-        const isHomeVisit = placement === '訪問' || placement === '訪問リハ' || role === '訪問リハ';
-        const isAssistant = jobType === '助手' || role === '助手';
+      if (resolved.category === 'working') {
+        working.push(item);
+      } else {
+        off.push(item);
+      }
+    });
 
-        const dayMap = requestMap.get(dateStr);
-        const sId = String(staff.id || '').trim();
-        const sName = normalize(staff.name || '');
+    return { working, off };
+  };
 
-        // [安全な照合]: IDマッチ -> 名前マッチ -> user_idマッチ の順で検索
-        let singleReq = sId ? dayMap?.get(sId) : null;
-        if (!singleReq && sName) {
-          singleReq = dayMap?.get(`name_${sName}`) || null;
-        }
-        if (!singleReq && (staff.user_id || staff.userId)) {
-          singleReq = dayMap?.get(String(staff.user_id || staff.userId)) || null;
-        }
-
-        const userRequests = singleReq ? [singleReq] : [];
-        
-        // 稼働としてカウントする種別の定義
-        const isWorkType = (t: string) => {
-          if (!t) return false;
-          if (t === '出張') return false;
-          if (t === '振替7.75' || t === '振7.75' || t === '振替7.5' || t === '振7.5') return false;
-          if (t === '出勤' || t === '日勤' || t === '特別出勤' || t === 'カスタム') return true; 
-          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75' || t === '振替3.5' || t === '振3.5') return true;
-          if (t !== '出張' && (singleReq?.customType || singleReq?.details?.customType || singleReq?.details?.isCustomWork)) return true;
-          // 🚨 「時」が含まれていても、承認済み(approved)でなければカウントしない
-          if (t.includes('時')) {
-            if (!singleReq) return false;
-            const isApproved = singleReq.status === 'approved' || singleReq.status === '承認' || singleReq.is_manual === true || singleReq.isManual === true || singleReq.details?.status === 'approved' || singleReq.details?.status === '承認';
-            return isApproved;
-          }
-          if (t.includes('振')) return true; 
-          if (t.includes('午前休') || t.includes('午後休')) return true;
-          return false;
-        };
-
-        // 休暇系種別の定義
-        const isOffType = (t: string) => {
-          if (!t) return false;
-          if (t === '振替4' || t === '振4' || t === '振替3.75' || t === '振3.75' || t === '振替3.5' || t === '振3.5' || t === '午前休' || t === '午後休' || t === '時間休' || t === '時間給') return false;
-          // [V54.6] 研修も「出勤人数（分母）」に含めない休みとして扱う（ただしカスタム出勤の研修は除く）
-          if (t !== '出張' && (singleReq?.type === 'カスタム' || singleReq?.customType || singleReq?.details?.customType || singleReq?.details?.isCustomWork)) return false;
-          if (['公休', '年休', '有給休暇', '夏季休暇', '特休', '休暇', '欠勤', '研修', '振替7.75', '振7.75', '振替7.5', '振7.5'].includes(t)) return true;
-          return false;
-        };
-
-        const getLeaveHoursOfRequest = (r: any) => {
-          if (!r) return 0;
-          
-          // 🚨 吉田のゴーストデータ（6月11日と7月1日の時間休3.75h）を強制スルー
-          const sId = r.staff_id || r.staffId || r.userId || r.user_id || '';
-          const isYoshida = sId === 'f003cc8e-2e9a-4cb0-8e1f-5c0bb03d024e' || r.staff_name === '吉田' || r.staffName === '吉田';
-          const isGhostDate = r.date === '2026-06-11' || r.date === '2026-07-01';
-          const rawH = r.hours ?? r.partialLeaveHours ?? r.leaveHours ?? r.details?.partialLeaveHours ?? r.details?.duration ?? r.details?.hours;
-          if (isYoshida && isGhostDate && parseFloat(String(rawH)) === 3.75 && r.type !== '振替3.75' && r.type !== '振3.75') {
-            return 0;
-          }
-
-          const rType = (r.type || '').trim();
-          if (rType !== '出張' && (rType === 'カスタム' || r.customType || r.details?.customType || r.details?.isCustomWork)) return 0;
-          if (rType === '振替＋時間休') return isAssistant ? 7.5 : 7.75;
-          if (rType === '振替7.75' || rType === '振7.75') return 7.75;
-          if (rType === '振替7.5' || rType === '振7.5') return 7.5;
-          if (rType === '振替4' || rType === '振4') return 4.0;
-          if (rType === '振替3.75' || rType === '振3.75') return 3.75;
-          if (rType === '振替3.5' || rType === '振3.5') return 3.5;
-          const isFullDayLeaveType = ['公休', '年休', '有給休暇', '夏季休暇', '特休', '全休', '休暇', '欠勤', '年給', '有給', '出張', '振替＋時間休', '振替7.75', '振7.75', '振替7.5', '振7.5'].includes(rType);
-          
-          const h = r.hours ?? r.partialLeaveHours ?? r.leaveHours ?? r.details?.partialLeaveHours ?? r.details?.duration ?? r.details?.hours;
-          const parsedH = parseFloat(String(h));
-          
-          if (h !== undefined && h !== null && h !== '' && !isNaN(parsedH)) {
-            if (parsedH === 0 && isFullDayLeaveType) return isAssistant ? 7.5 : 7.75;
-            return parsedH;
-          }
-          
-          if (isFullDayLeaveType) return isAssistant ? 7.5 : 7.75;
-          if (rType === '午前休') return 4.0;
-          if (rType === '午後休') return 3.75;
-          return 0;
-        };
-
-        const approvedReqs = userRequests.filter(r => {
-          return r.status === 'approved' || r.status === '承認' || r.is_manual === true || r.isManual === true || r.details?.status === 'approved' || r.details?.status === '承認';
-        });
-
-        let totalLeaveHours = 0;
-        if (approvedReqs.length > 0) {
-          approvedReqs.forEach(r => {
-            totalLeaveHours += getLeaveHoursOfRequest(r);
-          });
-        }
-
-        const maxLimit = isAssistant ? 7.5 : 7.75;
-        const isFullDayFurikae = (t: string) => ['振替7.75', '振7.75', '振替7.5', '振7.5'].includes(String(t || '').trim());
-        const isFullDayLeave = totalLeaveHours >= maxLimit || approvedReqs.some(r => isFullDayFurikae(r.type));
-
-        if (approvedReqs.length > 0) {
-          const offReq = approvedReqs.find(r => isOffType(r.type) || (r.type === '出張' && getLeaveHoursOfRequest(r) >= maxLimit));
-          const workReq = approvedReqs.find(r => isWorkType(r.type) || (r.type === '出張' && getLeaveHoursOfRequest(r) < maxLimit));
-
-          if (isFullDayLeave || (offReq && getLeaveHoursOfRequest(offReq) >= maxLimit)) {
-            const displayReq = offReq || workReq || approvedReqs[0];
-            const itemH = (displayReq.type === '出張')
-              ? (parseFloat(String(displayReq.hours ?? displayReq.details?.duration ?? displayReq.details?.hours)) || totalLeaveHours || (isAssistant ? 7.5 : 7.75))
-              : totalLeaveHours;
-            off.push({ staff, type: displayReq.type, customType: displayReq.customType || displayReq.details?.customType, requestId: displayReq.id, isManual: !!(displayReq.is_manual || displayReq.isManual), isHomeVisit, isAssistant, status: 'approved', hours: itemH, details: displayReq.details, rawItem: displayReq });
-          } else if (workReq || offReq) {
-            const displayReq = workReq || offReq || approvedReqs[0];
-            const itemH = (displayReq.type === '出張')
-              ? (parseFloat(String(displayReq.hours ?? displayReq.details?.duration ?? displayReq.details?.hours)) || totalLeaveHours || (isAssistant ? 7.5 : 7.75))
-              : totalLeaveHours;
-            working.push({ staff, type: displayReq.type, customType: displayReq.customType || displayReq.details?.customType, requestId: displayReq.id, isManual: !!(displayReq.is_manual || displayReq.isManual), isHomeVisit, isAssistant, status: 'approved', hours: itemH, details: displayReq.details, rawItem: displayReq });
-          } else {
-            off.push({ staff, type: '公休', requestId: `auto-${staff.id}`, isManual: false, isHomeVisit, isAssistant, status: 'approved' });
-          }
-        } else {
-          // [V54.9] デフォルトロジック：未承認申請（pending）は反映せず、平日は出勤、休日は公休
-          const isScheduledToWork = dayType === 'weekday';
-          
-          if (isScheduledToWork) {
-            working.push({ staff, type: '出勤', requestId: `auto-${staff.id}`, isManual: false, isHomeVisit, isAssistant, status: 'approved' });
-          } else {
-            off.push({ staff, type: '公休', requestId: `auto-${staff.id}`, isManual: false, isHomeVisit, isAssistant, status: 'approved' });
-          }
-        }
-      });
-
-      // 承認(approved)または確定済みのデータのみをカレンダーに渡す（未承認 pending は完全除外）
-      const cleanWorking = working.filter((item: any) => {
-        const isApp = item.status === 'approved' || item.status === '承認' || item.is_manual === true || item.isManual === true || item.details?.status === 'approved' || item.details?.status === '承認';
-        return isApp;
-      });
-      const cleanOff = off.filter((item: any) => {
-        const isApp = item.status === 'approved' || item.status === '承認' || item.is_manual === true || item.isManual === true || item.details?.status === 'approved' || item.details?.status === '承認';
-        return isApp;
-      });
-
-      return { working: cleanWorking, off: cleanOff };
-    };
-
-  const TARGET_UUID = staffLookup.sakumaUuid;
+  const TARGET_UUID = scheduleIndex.staffLookup.sakumaUuid;
 
   // 表示対象月の全日の出勤/休暇情報を事前キャッシュ（日付タップ・モーダル開閉時の31日分再計算をゼロ化）
   const monthDayInfoMap = React.useMemo(() => {
@@ -467,40 +178,34 @@ export const CalendarScreen: React.FC<any> = ({
       cache.set(dKey, getDetailedDayInfo(d));
     }
     return cache;
-  }, [currentMonthPrefix, requestMap, staffList]);
+  }, [currentMonthPrefix, scheduleIndex, staffList]);
 
   const selectedDateKey = normalizeDate(getDateStr(selectedDate));
   const { working: workingStaffRaw, off: offStaffRaw } = monthDayInfoMap.get(selectedDateKey) || getDetailedDayInfo(selectedDate);
 
-  // 振替＋時間休でかつ最大制限に達しているスタッフを特定するヘルパー (UUIDを利用)
+  // 振替＋時間休でかつ最大制限に達しているスタッフを特定するヘルパー (共通リゾルバ結果を利用)
   const isTargetException = (item: any) => {
     if (!item || !item.staff) return false;
+    if (typeof item.isExceptionTransfer === 'boolean') return item.isExceptionTransfer;
     const itemType = String(item.type || item.details?.type || '').trim();
-    // 振替7.75・振替7.5（終日振休はoff配列で個別表示）・振替4・振替3.75・振替3.5・午前休・午後休・時間休は例外(振＋時)にしない
     if (['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
       return false;
     }
-    const isTarget = TARGET_UUID && item.staff.id === TARGET_UUID;
-    const isTransferType = itemType.includes('振替') || 
-                           (item.status || '').includes('振替') || 
-                           itemType.includes('振休') || 
+    const isTransferType = itemType.includes('振替') ||
+                           (item.status || '').includes('振替') ||
+                           itemType.includes('振休') ||
                            (item.status || '').includes('振休');
-    
     const isAs = item.isAssistant || item.staff?.jobType === '助手' || item.staff?.role === '助手';
     const limit = isAs ? 7.5 : 7.75;
-
-    let duration = item.hours ?? 
-                   item.partialLeaveHours ?? 
-                   item.leaveHours ?? 
-                   item.details?.partialLeaveHours ?? 
-                   item.details?.duration ?? 
+    let duration = item.hours ??
+                   item.partialLeaveHours ??
+                   item.leaveHours ??
+                   item.details?.partialLeaveHours ??
+                   item.details?.duration ??
                    item.details?.hours ?? 0;
-    
-    // 振替タイプ（振替7.75・振替7.5・振替4・振替3.75・振替3.5・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
     if (isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(itemType)) {
       duration = limit;
     }
-
     return isTransferType && duration >= limit;
   };
 
@@ -537,12 +242,20 @@ export const CalendarScreen: React.FC<any> = ({
           style: 'destructive', 
           onPress: async () => {
             const dateStr = normalizeDate(getDateStr(selectedDate));
-            const staff = staffList.find((s: any) => normalizeName(s.name) === normalizeName(staffName));
+            const staff = staffList.find((s: any) => normalize(s.name) === normalize(staffName));
             const cleanStaffId = staff?.id ? String(staff.id).trim() : '';
+            const normTargetName = normalize(staffName);
 
-            // 1. 対象スタッフ・対象日の「手動リクエスト」をすべて特定
+            const isMatchStaffRecord = (r: any) => {
+              if (!r || normalizeDate(r.date) !== dateStr) return false;
+              const rStaffId = String(r.staff_id || r.staffId || r.user_id || r.userId || '').trim();
+              const rStaffName = normalize(r.staff_name || r.staffName || '');
+              return (!!cleanStaffId && rStaffId === cleanStaffId) || (!!normTargetName && rStaffName === normTargetName);
+            };
+
+            // 1. 対象スタッフ・対象日のリクエストをすべて特定
             const manualRequestIds = requests
-              .filter((r: any) => r.staffName?.trim() === staffName.trim() && r.date === dateStr && (r.is_manual === true || r.isManual === true || r.details?.isManual === true || !String(r.id).startsWith('auto-')))
+              .filter((r: any) => isMatchStaffRecord(r) && !String(r.id).startsWith('auto-'))
               .map((r: any) => r.id);
 
             const prevRequestsSnap = requests;
@@ -550,11 +263,11 @@ export const CalendarScreen: React.FC<any> = ({
             markLocalMutation(5000);
 
             // 2. 楽観的UI更新: requests と shifts を即座に更新（フルリフェッチ廃止）
-            setRequests((prev: any[]) => prev.filter(r => !(r.staffName?.trim() === staffName.trim() && normalizeDate(r.date) === dateStr)));
+            setRequests((prev: any[]) => prev.filter(r => !isMatchStaffRecord(r)));
             if (removeLocalShifts) {
               removeLocalShifts([{ staffId: cleanStaffId, staffName, date: dateStr }]);
             } else if (setShifts) {
-              setShifts((prev: any[]) => prev.filter(s => !(normalizeDate(s.date) === dateStr && (String(s.staff_id || s.staffId) === cleanStaffId || normalize(s.staff_name || s.staffName) === normalize(staffName)))));
+              setShifts((prev: any[]) => prev.filter(s => !isMatchStaffRecord(s)));
             }
 
             // 3. バックグラウンドでDB削除＆監査ログ記録（失敗時のみロールバック）
@@ -576,7 +289,15 @@ export const CalendarScreen: React.FC<any> = ({
                       supabase.from('shifts').delete()
                         .eq('staff_id', cleanStaffId)
                         .eq('date', dateStr)
-                        .eq('is_manual', true)
+                    )
+                  );
+                }
+                if (staffName) {
+                  tasks.push(
+                    Promise.resolve(
+                      supabase.from('shifts').delete()
+                        .eq('staff_name', staffName)
+                        .eq('date', dateStr)
                     )
                   );
                 }
@@ -615,23 +336,30 @@ export const CalendarScreen: React.FC<any> = ({
     const prevShiftsSnap = shifts || [];
 
     if (selectedType === '空欄') {
-      const idsToDelete = requests
-        .filter((r: any) => normalizeDate(r.date) === dateStr && staffNames.includes(r.staffName?.trim()) && (r.is_manual === true || r.isManual === true || r.details?.isManual === true || !String(r.id).startsWith('auto-')))
-        .map((r: any) => r.id);
-
-      const staffs = staffNames.map(name => staffList.find((s: any) => normalizeName(s.name) === normalizeName(name)));
+      const staffs = staffNames.map(name => staffList.find((s: any) => normalize(s.name) === normalize(name) || s.id === name));
       const staffIds = staffs.filter(Boolean).map((s: any) => String(s.id).trim()).filter((id: string) => id.length > 0);
+      const staffIdSet = new Set(staffIds);
+      const nameSet = new Set(staffNames.map(n => normalize(n)));
+
+      const isTargetClearRecord = (r: any) => {
+        if (!r || normalizeDate(r.date) !== dateStr) return false;
+        const rStaffId = String(r.staff_id || r.staffId || r.user_id || r.userId || '').trim();
+        const rStaffName = normalize(r.staff_name || r.staffName || '');
+        return (!!rStaffId && staffIdSet.has(rStaffId)) || (!!rStaffName && nameSet.has(rStaffName));
+      };
+
+      const idsToDelete = requests
+        .filter((r: any) => isTargetClearRecord(r) && !String(r.id).startsWith('auto-'))
+        .map((r: any) => r.id);
 
       markLocalMutation(5000);
 
       // 1. 楽観的UI更新: 即座にモーダルを閉じ、requests & shifts から対象を除外
-      setRequests((prev: any[]) => prev.filter(r => !idsToDelete.includes(r.id) && !(normalizeDate(r.date) === dateStr && staffNames.includes(r.staffName?.trim()))));
+      setRequests((prev: any[]) => prev.filter(r => !idsToDelete.includes(r.id) && !isTargetClearRecord(r)));
       if (removeLocalShifts) {
-        removeLocalShifts(staffNames.map((name, i) => ({ staffId: staffs[i]?.id, staffName: name, date: dateStr })));
+        removeLocalShifts(staffNames.map((name, i) => ({ staffId: staffs[i]?.id, staffName: staffs[i]?.name || name, date: dateStr })));
       } else if (setShifts) {
-        const staffIdSet = new Set(staffIds);
-        const nameSet = new Set(staffNames.map(n => normalize(n)));
-        setShifts((prev: any[]) => prev.filter(s => !(normalizeDate(s.date) === dateStr && (staffIdSet.has(String(s.staff_id || s.staffId || '').trim()) || nameSet.has(normalize(s.staff_name || s.staffName || ''))))));
+        setShifts((prev: any[]) => prev.filter(s => !isTargetClearRecord(s)));
       }
 
       setIsAddStaffModalVisible(false);
@@ -657,7 +385,16 @@ export const CalendarScreen: React.FC<any> = ({
                 supabase.from('shifts').delete()
                   .in('staff_id', staffIds)
                   .eq('date', dateStr)
-                  .eq('is_manual', true)
+              )
+            );
+          }
+          const rawNames = staffs.map((st, idx) => st?.name || staffNames[idx]).filter(Boolean);
+          if (rawNames.length > 0) {
+            tasks.push(
+              Promise.resolve(
+                supabase.from('shifts').delete()
+                  .in('staff_name', rawNames)
+                  .eq('date', dateStr)
               )
             );
           }
@@ -827,7 +564,7 @@ export const CalendarScreen: React.FC<any> = ({
           status: 'approved',
           is_manual: true,
           hours: r.hours,
-          details: r.details
+          details: { ...r.details, isManual: true, updatedAt: r.updatedAt }
         }));
         const dbReqRows = validReqs.map(r => ({
           id: r.id,
@@ -912,7 +649,7 @@ export const CalendarScreen: React.FC<any> = ({
       is_manual: true,
       isManual: true,
       hours: hours,
-      details: { ...details, isManual: true, movedFrom: fromDateStr },
+      details: { ...details, isManual: true, movedFrom: fromDateStr, updatedAt: nowIso },
       created_at: nowIso,
       updatedAt: nowIso,
     };
@@ -1058,7 +795,7 @@ export const CalendarScreen: React.FC<any> = ({
       is_manual: true,
       isManual: true,
       hours: hours,
-      details: { ...details, isManual: true, copiedFrom: item.date },
+      details: { ...details, isManual: true, copiedFrom: item.date, updatedAt: nowIso },
       created_at: nowIso,
       updatedAt: nowIso,
     };
@@ -1246,6 +983,7 @@ export const CalendarScreen: React.FC<any> = ({
     }
 
     const nowIso = new Date().toISOString();
+    details = { ...details, isManual: true, updatedAt: nowIso };
     const newId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
     const customVal = isCustom ? cTitle : (isTrip && tTitle ? tTitle : undefined);
     const updatedReq = {
@@ -1269,6 +1007,7 @@ export const CalendarScreen: React.FC<any> = ({
 
     const prevRequestsSnap = requests;
     const prevShiftsSnap = shifts || [];
+    const normStaffName = normalize(staffName);
 
     markLocalMutation(5000);
 
@@ -1278,9 +1017,16 @@ export const CalendarScreen: React.FC<any> = ({
     setEditTripTitle('');
 
     setRequests((prev: any[]) => {
-      const without = prev.filter(r => !(
-        (r.id === editingTarget.requestId || String(r.staff_id || r.staffId) === cleanStaffId) && normalizeDate(r.date) === dateStr
-      ));
+      const without = prev.filter(r => {
+        if (!r || normalizeDate(r.date) !== dateStr) return true;
+        const rStaffId = String(r.staff_id || r.staffId || r.user_id || r.userId || '').trim();
+        const rStaffName = normalize(r.staff_name || r.staffName || '');
+        const isMatch =
+          (editingTarget.requestId && r.id === editingTarget.requestId) ||
+          (cleanStaffId && rStaffId === cleanStaffId) ||
+          (normStaffName && rStaffName === normStaffName);
+        return !isMatch;
+      });
       return [...without, updatedReq];
     });
 
@@ -1288,9 +1034,16 @@ export const CalendarScreen: React.FC<any> = ({
       upsertLocalShifts([updatedReq]);
     } else if (setShifts) {
       setShifts((prev: any[]) => {
-        const without = prev.filter(s => !(
-          (s.id === editingTarget.requestId || String(s.staff_id || s.staffId) === cleanStaffId) && normalizeDate(s.date) === dateStr
-        ));
+        const without = prev.filter(s => {
+          if (!s || normalizeDate(s.date) !== dateStr) return true;
+          const sStaffId = String(s.staff_id || s.staffId || s.user_id || s.userId || '').trim();
+          const sStaffName = normalize(s.staff_name || s.staffName || '');
+          const isMatch =
+            (editingTarget.requestId && s.id === editingTarget.requestId) ||
+            (cleanStaffId && sStaffId === cleanStaffId) ||
+            (normStaffName && sStaffName === normStaffName);
+          return !isMatch;
+        });
         return [...without, updatedReq];
       });
     }
@@ -1317,7 +1070,7 @@ export const CalendarScreen: React.FC<any> = ({
             date: dateStr,
             type: newType,
             status: 'approved',
-            reason: '管理者による変更',
+            reason: updatedReq.reason,
             hours: calcHours,
             details: details,
             is_manual: true,
@@ -1541,6 +1294,8 @@ export const CalendarScreen: React.FC<any> = ({
             label = ` (${shortName})`;
           } else if (type === '特別出勤') {
             label = ' (特出)';
+          } else if (type === '休日出勤') {
+            label = ' (休出)';
           } else {
             if (type === '時間休' || type === '時間給') label = `(${duration}h)`;
             else if (type === '特休＋時間休') {
@@ -1573,30 +1328,8 @@ export const CalendarScreen: React.FC<any> = ({
           };
         };
 
-        // 例外スタッフ（振替＋時間休7.75h / 7.5h）を検出するヘルパー
-        const isCellException = (item: any) => {
-          if (!item || !item.staff) return false;
-          const itemType = String(item.type || item.details?.type || '').trim();
-          if (['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '午前休', '午後休', '時間休', '時間給'].includes(itemType)) {
-            return false;
-          }
-          const isTarget = TARGET_UUID && item.staff.id === TARGET_UUID;
-          const isTransferType = itemType.includes('振替') || 
-                                 (item.status || '').includes('振替') || 
-                                 itemType.includes('振休') || 
-                                 (item.status || '').includes('振休');
-          
-          const isAs = item.isAssistant || item.staff?.jobType === '助手' || item.staff?.role === '助手';
-          const limit = isAs ? 7.5 : 7.75;
-
-          let duration = item.hours ?? item.partialLeaveHours ?? item.leaveHours ?? item.details?.partialLeaveHours ?? item.details?.duration ?? item.details?.hours ?? 0;
-          // 振替タイプ（振替7.75・振替7.5・振替4・振替3.75・振替3.5・振替＋時間休を除く）であれば、無条件で1日休み（最大制限値）とみなす
-          if (isTransferType && !['振替7.75', '振7.75', '振替7.5', '振7.5', '振替4', '振4', '振替3.75', '振3.75', '振替3.5', '振3.5', '振替＋時間休'].includes(itemType)) {
-            duration = limit;
-          }
-
-          return isTransferType && duration >= limit;
-        };
+        // 例外スタッフ（振替＋時間休7.75h / 7.5h）を検出するヘルパー（共通リゾルバ結果を利用）
+        const isCellException = isTargetException;
 
         // info.off と info.working の両方から例外スタッフを抽出する
         const allItems = [...info.off, ...info.working];

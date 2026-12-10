@@ -18,6 +18,11 @@ import { recordAuditLog } from '../utils/auditLogger';
 import { checkIsAdmin } from '../utils/authUtils';
 import * as Print from 'expo-print';
 import { StaffCalendarModal, normalizeStaffKey, getReqHours } from '../components/StaffCalendarModal';
+import {
+  ScheduleIndex,
+  createScheduleIndex,
+  resolveStaffDaySchedule,
+} from '../utils/scheduleResolver';
 
 interface StaffScreenProps {
   staffList: any[];
@@ -47,132 +52,56 @@ interface MonthDay {
   empty: boolean;
 }
 
-export const buildRequestMap = (requests: any[], shifts?: any[]): Map<string, Map<string, any>> => {
-  const map = new Map<string, Map<string, any>>();
-  
-  const extractUuid = (idStr: string): string | null => {
-    if (!idStr) return null;
-    const parts = idStr.split('-');
-    return parts.length >= 6 ? parts.slice(1, 6).join('-') : null;
-  };
-  const allData = [...(Array.isArray(requests) ? requests : []), ...(Array.isArray(shifts) ? shifts : [])];
-  
-  allData.forEach(r => {
-    if (!r || !r.date || r.status === 'deleted') return;
-    
-    const dateKey = normalizeDateStr(r.date);
-    if (!map.has(dateKey)) map.set(dateKey, new Map<string, any>());
-    const dayMap = map.get(dateKey)!;
-    
-    const extractedId = extractUuid(r.id);
-    const sId = String(r.staff_id || r.staffId || r.user_id || extractedId || '').trim();
-    const sName = normalizeStaffKey(r.staffName || r.staff_name || '');
-    
-    const keys = [sId, sName].filter(Boolean);
-    keys.forEach(key => {
-      const existing = dayMap.get(key);
-      
-      const isManualEntry = (rec: any) => {
-        if (!rec) return false;
-        if (rec.is_manual === true || rec.isManual === true || rec.details?.isManual === true) return true;
-        if (rec.is_manual === false || rec.isManual === false || rec.details?.isManual === false || rec.details?.isAuto === true) return false;
-        const idStr = String(rec.id || '');
-        return idStr.startsWith('m-') || idStr.startsWith('req-');
-      };
-
-      let isBetter = false;
-      if (!existing) {
-        isBetter = true;
-      } else {
-        const isManNew = isManualEntry(r);
-        const wasManOld = isManualEntry(existing);
-
-        if (isManNew && !wasManOld) {
-          isBetter = true;
-        } else if (!isManNew && wasManOld) {
-          isBetter = false;
-        } else if (isManNew && wasManOld) {
-          const getTime = (i: any) => {
-            const t = i?.updatedAt || i?.updated_at || i?.createdAt || i?.created_at || 0;
-            return typeof t === 'string' ? new Date(t).getTime() : (typeof t === 'number' ? t : 0);
-          };
-          isBetter = getTime(r) > getTime(existing);
-        } else {
-          isBetter = (!['出勤', '日勤'].includes(r?.type) && ['出勤', '日勤'].includes(existing?.type));
-        }
-      }
-        
-      if (isBetter) {
-        dayMap.set(key, r);
-      }
-    });
-  });
-  return map;
+export const buildRequestMap = (
+  requests: any[],
+  shifts?: any[],
+  staffList?: any[]
+): Map<string, Map<string, any>> => {
+  return createScheduleIndex(requests, shifts, staffList).byDate;
 };
 
 export const calculateMonthlyStats = (
   staff: any,
   activeDate: Date,
-  requestMap: Map<string, Map<string, any>>
+  scheduleIndex: ScheduleIndex
 ) => {
   if (!staff) return { workDays: 0, holidayWorkDays: 0, leaveHours: '0.00' };
   const year = activeDate.getFullYear();
   const month = activeDate.getMonth();
   const daysInMonthCount = new Date(year, month + 1, 0).getDate();
-  
+
   let workDays = 0, holidayWorkDays = 0, leaveHours = 0;
-  const staffPos = staff.position || staff.role || '';
-  const hoursPerDay = staffPos.includes('会計年度') ? 7.5 : 7.75;
-  
+
   for (let day = 1; day <= daysInMonthCount; day++) {
     const date = new Date(year, month, day);
-    const dateStr = getDateStr(date);
-    
-    const dayMap = requestMap.get(dateStr);
-    const sId = String(staff.id || '').trim();
-    const sT = normalizeStaffKey(staff.name);
-    const emailPrefix = staff.email ? staff.email.split('@')[0].toUpperCase() : null;
-    
-    const rId = sId ? dayMap?.get(sId) : null;
-    const rName = sT ? dayMap?.get(sT) : null;
-    const rEmail = emailPrefix ? dayMap?.get(emailPrefix) : null;
-    
-    const potentialReqs = [rId, rName, rEmail].filter(Boolean);
-    const req = potentialReqs.find(r => !['出勤', '日勤'].includes(r.type)) || potentialReqs[0];
-    
-    if (req) {
-      if (['出勤', '日勤'].includes(req.type)) {
-        const isHW = req.isHolidayWork || req.details?.isHolidayWork || (getDayType(date) !== 'weekday');
-        if (!isHW) workDays++; else holidayWorkDays++;
-      } else {
-        const h = getReqHours(req);
-        const rType = (req.type || '').trim();
+    const resolved = resolveStaffDaySchedule(staff, date, scheduleIndex);
+    const rType = resolved.type;
+    const req = resolved.record;
 
-        if (h > 0 && h < hoursPerDay && rType !== '公休' && !rType.includes('全休') && !['振替7.75', '振7.75', '振替7.5', '振7.5'].includes(rType)) {
-          const isHW = req.isHolidayWork || req.details?.isHolidayWork || (getDayType(date) !== 'weekday');
-          if (!isHW) workDays++; else holidayWorkDays++;
-        }
+    if (resolved.category === 'working') {
+      if (resolved.isHolidayWork) holidayWorkDays++;
+      else workDays++;
+    }
 
-        if (rType === '振替＋時間休') {
-          const hr = req.details?.hourlyHours ?? (req.hours ? Math.max(0, req.hours - 4) : 0);
-          leaveHours += hr;
-          continue;
-        }
+    if (!req) continue;
 
-        if (req.type.includes('振替') || req.type.includes('振休') || rType.startsWith('振') || req.type === '公休') {
-          continue;
-        }
+    if (rType === '振替＋時間休') {
+      const hr = Number(req.details?.hourlyHours ?? (req.hours ? Math.max(0, req.hours - 4) : 0));
+      if (!isNaN(hr) && hr > 0) leaveHours += hr;
+      continue;
+    }
 
-        const holidayTypes = ['年休', '有給休暇', '夏季休暇', '特休', '時間休', '時間給', '午前休', '午後休', '年給', '有給', '特休＋時間休'];
-        if (holidayTypes.includes(rType)) {
-          leaveHours += h;
-        }
-      }
-    } else {
-      const dtype = getDayType(date);
-      if (dtype === 'weekday') {
-        workDays++;
-      }
+    if (rType.includes('振替') || rType.includes('振休') || rType.startsWith('振') || rType === '公休') {
+      continue;
+    }
+
+    const holidayTypes = [
+      '年休', '有給休暇', '有休', '夏季休暇', '夏期休暇', '夏休',
+      '特休', '時間休', '時間給', '時間給2', '午前休', '午後休',
+      '年給', '有給', '特休＋時間休',
+    ];
+    if (holidayTypes.includes(rType)) {
+      leaveHours += resolved.hours;
     }
   }
   return { workDays, holidayWorkDays, leaveHours: leaveHours.toFixed(2) };
@@ -790,30 +719,12 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     ...(Array.isArray(shifts) ? shifts : [])
   ], [requests, shifts]);
 
-  // 月別インデックス（YYYY-MM -> レコード配列）を事前構築し、月移動時は O(当月件数) で処理
-  const recordsByMonth = useMemo(() => {
-    const map = new Map<string, any[]>();
-    for (let i = 0; i < allCalendarData.length; i++) {
-      const r = allCalendarData[i];
-      if (!r || !r.date || r.status === 'deleted') continue;
-      const dateKey = normalizeDateStr(r.date);
-      if (!dateKey || dateKey.length < 7) continue;
-      const ym = dateKey.slice(0, 7);
-      let bucket = map.get(ym);
-      if (!bucket) {
-        bucket = [];
-        map.set(ym, bucket);
-      }
-      bucket.push(r);
-    }
-    return map;
-  }, [allCalendarData]);
-
-  // 表示対象月（activeMonthPrefix）のデータのみから requestMap を構築（O(当月件数)）
-  const requestMap = useMemo(() => {
-    const monthRecords = recordsByMonth.get(activeMonthPrefix) || [];
-    return buildRequestMap(monthRecords);
-  }, [recordsByMonth, activeMonthPrefix]);
+  // 【Single Source of Truth】全体カレンダーと100%同一の共通予定インデックスを構築
+  // （複数日連動申請の展開・月またぎ反映・ステータス除外・UUID/名前統一照合を完全一致させる）
+  const scheduleIndex = useMemo(
+    () => createScheduleIndex(requests, shifts, debugStaffList),
+    [requests, shifts, debugStaffList]
+  );
 
   // 年間集計（残年休・5日必修）は対象年が変わった時のみ再計算（月移動時は0ms）
   const staffAnnualLeaveMap = useMemo(() => {
@@ -849,18 +760,18 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     const map = new Map<string, { stats: { workDays: number; holidayWorkDays: number; leaveHours: string }; remLeaveText: string; mStatus: any }>();
     (filteredStaff || []).forEach(staff => {
       if (!staff) return;
-      const stats = calculateMonthlyStats(staff, activeDate, requestMap);
+      const stats = calculateMonthlyStats(staff, activeDate, scheduleIndex);
       const annual = staffAnnualLeaveMap.get(String(staff.id)) || { remLeaveText: '0日0.00時間', mStatus: null };
       map.set(String(staff.id), { stats, remLeaveText: annual.remLeaveText, mStatus: annual.mStatus });
     });
 
     return map;
-  }, [filteredStaff, activeMonthPrefix, requestMap, staffAnnualLeaveMap]);
+  }, [filteredStaff, activeDate, scheduleIndex, staffAnnualLeaveMap]);
 
   const selectedStaffLeaveStats = useMemo(() => {
     if (!selectedStaff) return { workDays: 0, holidayWorkDays: 0, leaveHours: '0.00' };
-    return calculateMonthlyStats(selectedStaff, activeDate, requestMap);
-  }, [selectedStaff, activeDate, requestMap]);
+    return calculateMonthlyStats(selectedStaff, activeDate, scheduleIndex);
+  }, [selectedStaff, activeDate, scheduleIndex]);
 
   if (!staffList || !requests) {
     return (
@@ -1022,7 +933,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         isAdminAuthenticated={isAdminAuthenticated}
         profile={profile}
         onDeleteRequest={onDeleteRequest}
-        requestMap={requestMap}
+        scheduleIndex={scheduleIndex}
         leaveStats={selectedStaffLeaveStats}
       />
 

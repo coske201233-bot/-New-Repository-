@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { recordAuditLog } from './auditLogger';
 import { markLocalMutation } from './cloudStorage';
+import { getRelatedDatesForRequest } from './scheduleResolver';
 
 // 申請の削除（キャンセル）
 export const deleteShiftRequest = async (
@@ -26,12 +27,21 @@ export const deleteShiftRequest = async (
 
   if (delErr) throw delErr;
 
-  // 連動する shifts も削除
-  if (req?.staff_id && req?.date) {
-    await supabase
-      .from('shifts')
-      .delete()
-      .match({ staff_id: req.staff_id, date: req.date });
+  // 連動する shifts も削除（複数日連動申請は全関連日を削除）
+  if (req && (req.staff_id || req.staff_name)) {
+    const relatedDates = getRelatedDatesForRequest(req);
+    const deleteTasks: Promise<any>[] = [];
+    for (const d of relatedDates) {
+      if (req.staff_id) {
+        deleteTasks.push(Promise.resolve(supabase.from('shifts').delete().match({ staff_id: req.staff_id, date: d })));
+      }
+      if (req.staff_name) {
+        deleteTasks.push(Promise.resolve(supabase.from('shifts').delete().match({ staff_name: req.staff_name, date: d })));
+      }
+    }
+    if (deleteTasks.length > 0) {
+      await Promise.all(deleteTasks);
+    }
   }
 
   // 監査ログの記録
@@ -262,7 +272,8 @@ export const buildOptimisticShiftChanges = (
       if (cleanDate) pushShift(cleanDate, '出勤', undefined, { note: '申請承認取り消しによる出勤復元' });
     }
   } else if (isReject) {
-    if (req.date) pushClear(req.date);
+    const relatedDates = getRelatedDatesForRequest(req);
+    relatedDates.forEach(d => pushClear(d));
   }
 
   return { clearCriteria, upsertShifts, supersededConflictDates };
@@ -426,7 +437,7 @@ export const approveShiftRequest = async (
       status: 'approved',
       is_manual: true,
       hours: payload.hours,
-      details: payload.details,
+      details: { ...(payload.details || {}), updatedAt: now },
       created_at: now
     };
 
@@ -652,9 +663,10 @@ export const approveShiftRequest = async (
       }
     }
   } else if (isReject) {
-    // 却下時：申請に伴って shifts に作成されていた仮レコード等を削除
-    if (req.date) {
-      await clearShiftsForDate(req.date);
+    // 却下時：申請に伴って shifts に作成されていた仮レコード等を全関連日から削除
+    const relatedDates = getRelatedDatesForRequest(req);
+    for (const d of relatedDates) {
+      await clearShiftsForDate(d);
     }
   }
 
