@@ -15,6 +15,10 @@ export interface CreateStaffParams {
   holidaySetting?: boolean;
   leave_start_date?: string | null;
   leave_end_date?: string | null;
+  hire_date?: string | null;
+  hireDate?: string | null;
+  show_before_hire?: boolean;
+  showBeforeHire?: boolean;
   rotation_order?: number | null;
 }
 
@@ -31,6 +35,10 @@ export interface UpdateStaffParams {
   role?: string;
   leave_start_date?: string | null;
   leave_end_date?: string | null;
+  hire_date?: string | null;
+  hireDate?: string | null;
+  show_before_hire?: boolean;
+  showBeforeHire?: boolean;
   initial_leave_days?: number;
   no_holiday?: boolean;
   holidaySetting?: boolean;
@@ -255,6 +263,10 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
   if (fields.role !== undefined) updateObj.role = fields.role;
   if (fields.leave_start_date !== undefined) updateObj.leave_start_date = fields.leave_start_date;
   if (fields.leave_end_date !== undefined) updateObj.leave_end_date = fields.leave_end_date;
+  if (fields.hire_date !== undefined) updateObj.hire_date = fields.hire_date;
+  else if (fields.hireDate !== undefined) updateObj.hire_date = fields.hireDate;
+  if (fields.show_before_hire !== undefined) updateObj.show_before_hire = !!fields.show_before_hire;
+  else if (fields.showBeforeHire !== undefined) updateObj.show_before_hire = !!fields.showBeforeHire;
   if (fields.no_holiday !== undefined) updateObj.no_holiday = !!fields.no_holiday;
   else if (fields.holidaySetting !== undefined) updateObj.no_holiday = !!fields.holidaySetting;
   if (fields.initial_leave_days !== undefined) updateObj.initial_leave_days = fields.initial_leave_days;
@@ -269,11 +281,19 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
     .select();
 
   if (error) {
-    // leave_start_date 等のカラム未作成エラーの場合はカラムを除外して再試行
-    if (error.message?.includes('leave_start_date') || error.message?.includes('leave_end_date') || error.code === '42703') {
+    // leave_start_date / hire_date / show_before_hire 等のカラム未作成エラーの場合はカラムを除外して再試行
+    if (
+      error.message?.includes('leave_start_date') ||
+      error.message?.includes('leave_end_date') ||
+      error.message?.includes('hire_date') ||
+      error.message?.includes('show_before_hire') ||
+      error.code === '42703'
+    ) {
       const fallbackObj = { ...updateObj };
       delete fallbackObj.leave_start_date;
       delete fallbackObj.leave_end_date;
+      delete fallbackObj.hire_date;
+      delete fallbackObj.show_before_hire;
       const { data: fbData, error: fbError } = await supabase
         .from('staff')
         .update(fallbackObj)

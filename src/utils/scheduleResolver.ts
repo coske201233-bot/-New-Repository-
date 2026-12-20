@@ -14,6 +14,7 @@
 
 import { getDayType, normalizeDateStr } from './dateUtils';
 import { isAccountingYearStaff, parseHourlyLeaveHours } from './leaveUtils';
+import { isDateBeforeHire } from './staffUtils';
 
 export type ScheduleRecordSource = 'shift' | 'request' | 'request_expanded';
 
@@ -60,6 +61,8 @@ export interface ResolvedStaffDaySchedule {
   isAssistant: boolean;
   /** 振替＋時間休などの全日振替例外（オレンジ枠 振＋時 表示対象）か */
   isExceptionTransfer: boolean;
+  /** 表示対象日が対象スタッフの入職日（hireDate）より前か */
+  isBeforeHire: boolean;
   status: 'approved';
   requestId: string;
   details?: any;
@@ -771,11 +774,37 @@ export const resolveStaffDaySchedule = (
   const isAssistant = jobType === '助手' || role === '助手';
   const isAccountingYear = isAccountingYearStaff(staff);
   const fullDayHours = isAccountingYear ? 7.5 : 7.75;
+  const isBeforeHire = isDateBeforeHire(staff, dateStr);
 
   const rec = lookupStaffDayRecord(staff, dateStr, index);
 
-  // レコードが存在しない場合のデフォルトルール: 平日=出勤 / 土日祝=公休
+  // レコードが存在しない場合：入職日前は「入職前」、それ以外は平日=出勤 / 土日祝=公休
   if (!rec) {
+    if (isBeforeHire) {
+      return {
+        dateStr,
+        dayType,
+        staff,
+        record: null,
+        type: '入職前',
+        rawType: '入職前',
+        hours: 0,
+        category: 'off',
+        isDefault: true,
+        isManual: false,
+        isHolidayWork: false,
+        isFullDayLeave: true,
+        isCustomWork: false,
+        isAccountingYear,
+        isHomeVisit,
+        isAssistant,
+        isExceptionTransfer: false,
+        isBeforeHire: true,
+        status: 'approved',
+        requestId: `prehire-${staff?.id || ''}`,
+      };
+    }
+
     const isWeekday = dayType === 'weekday';
     return {
       dateStr,
@@ -795,6 +824,7 @@ export const resolveStaffDaySchedule = (
       isHomeVisit,
       isAssistant,
       isExceptionTransfer: false,
+      isBeforeHire: false,
       status: 'approved',
       requestId: `auto-${staff?.id || ''}`,
     };
@@ -884,6 +914,7 @@ export const resolveStaffDaySchedule = (
     isHomeVisit,
     isAssistant,
     isExceptionTransfer,
+    isBeforeHire,
     status: 'approved',
     requestId: String(rec.id || `auto-${staff?.id || ''}`),
     details: rec.details,

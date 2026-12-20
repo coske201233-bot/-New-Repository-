@@ -1,5 +1,5 @@
 import { getMonthInfo, getDayType, normalizeDateStr } from './dateUtils';
-import { normalizeName } from './staffUtils';
+import { normalizeName, isDateBeforeHire, isMonthEntirelyBeforeHire } from './staffUtils';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
@@ -45,7 +45,7 @@ export const getNormalizedShiftMatrix = (
     const start = (s.leave_start_date || s.leaveStartDate || '').slice(0, 7).trim();
     const end = (s.leave_end_date || s.leaveEndDate || '').slice(0, 7).trim();
     const isLeavePeriod = (start && end) ? (start <= currentMonthKey && currentMonthKey <= end) : start ? (start <= currentMonthKey) : end ? (currentMonthKey <= end) : true;
-    if ((s.status === '長期休暇' && isLeavePeriod) || s.status === '入職前' || s.status === '無効') return false;
+    if ((s.status === '長期休暇' && isLeavePeriod) || isMonthEntirelyBeforeHire(s, year, monthIndex + 1) || s.status === '無効') return false;
     return true;
   });
 
@@ -57,6 +57,18 @@ export const getNormalizedShiftMatrix = (
       const targetDateStr = normalizeDateStr(d.dateStr);
       const dDate = new Date(d.dateStr.replace(/-/g, '/'));
       const dtype = getDayType(dDate);
+
+      if (isDateBeforeHire(staff, targetDateStr)) {
+        return {
+          day: d.day,
+          dateStr: targetDateStr,
+          dayType: dtype,
+          type: '入職前',
+          label: '-',
+          hours: null,
+          note: '入職前',
+        };
+      }
 
       // 対象スタッフ・対象日のレコードを抽出（削除・却下は除外）
       const matchedRecords = (allDataPool || []).filter((r: any) => {

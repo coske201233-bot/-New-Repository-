@@ -6,6 +6,7 @@
  */
 
 import { getDayType, normalizeDateStr } from './dateUtils';
+import { getStaffHireDate, isDateBeforeHire, isMonthEntirelyBeforeHire } from './staffUtils';
 
 export const HOURS_PER_DAY = 7.75;
 export const FISCAL_YEAR_HOURS_PER_DAY = 7.5;
@@ -293,6 +294,7 @@ export const calculateUsedLeaveHours = (
 
   for (let idx = 0; idx < yearEntries.length; idx++) {
     const { rec: r, dateKey } = yearEntries[idx];
+    if (typeof staffOrId === 'object' && isDateBeforeHire(staffOrId, dateKey)) continue;
     if (!isStaffMatchRequest(staffOrId, r)) continue;
 
     const existing = dayMap.get(dateKey);
@@ -422,6 +424,7 @@ export const calculateMandatoryLeaveStatus = (
   if (yearEntries && yearEntries.length > 0) {
     for (let idx = 0; idx < yearEntries.length; idx++) {
       const { rec: r, dateKey } = yearEntries[idx];
+      if (typeof staff === 'object' && isDateBeforeHire(staff, dateKey)) continue;
       if (!isStaffMatchRequest(staff, r)) continue;
 
       const existing = dayMap.get(dateKey);
@@ -582,6 +585,7 @@ export const calculateAnnualLeaveRate = (
   if (yearEntries && yearEntries.length > 0) {
     for (let idx = 0; idx < yearEntries.length; idx++) {
       const { rec: r, dateKey } = yearEntries[idx];
+      if (typeof staff === 'object' && isDateBeforeHire(staff, dateKey)) continue;
       if (!isStaffMatchRequest(staff, r)) continue;
 
       const existing = dayMap.get(dateKey);
@@ -849,6 +853,7 @@ export function calculateStaffMonthlyNonWorkingHours(
 
   for (let d = 1; d <= daysInMonth; d++) {
     const targetDateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    if (isDateBeforeHire(staff, targetDateStr)) continue;
     const dDate = new Date(year, month - 1, d);
     const dayType = getDayType(dDate); // 'weekday' | 'sat' | 'sun' | 'holiday'
 
@@ -1071,7 +1076,7 @@ export function calculateAllStaffMonthlyNonWorkingHours(
 
   return staffList
     .filter(s => {
-      if (!s || s.status === '無効' || s.status === '入職前') return false;
+      if (!s || s.status === '無効' || isMonthEntirelyBeforeHire(s, year, month)) return false;
       return true;
     })
     .map(s => calculateStaffMonthlyNonWorkingHours(s, allCalendarData, year, month));
@@ -1104,7 +1109,7 @@ export interface FloorAllocation {
  *    - 4F所属スタッフ: 全て「4F」へ加算 (4F: 1.0)
  */
 export function getStaffFloorAllocation(staff: any): FloorAllocation {
-  if (!staff || staff.status === '無効' || staff.status === '入職前') {
+  if (!staff || staff.status === '無効' || (!getStaffHireDate(staff) && staff.status === '入職前')) {
     return { isExcluded: true, floor2Ratio: 0, floor4Ratio: 0, categoryName: '無効/入職前', matchReason: 'status' };
   }
 
@@ -1512,6 +1517,7 @@ export function calculateWeeklyFloorNonWorkingHours(
       const dayDetails: { date: string; hours: number; rawType: string }[] = [];
 
       for (const dayStr of week.days) {
+        if (isDateBeforeHire(staff, dayStr)) continue;
         const { hours, rawType } = calculateStaffDailyNonWorkingHours(staff, allCalendarData, dayStr, rejectedIds);
         if (hours > 0) {
           staffRawTotal += hours;

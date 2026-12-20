@@ -4,6 +4,7 @@ import { ThemeText } from './ThemeText';
 import { COLORS } from '../theme/theme';
 import { ChevronLeft, ChevronRight, X, Printer } from 'lucide-react-native';
 import { getMonthInfo, getDayType, getDateStr, normalizeDateStr } from '../utils/dateUtils';
+import { getStaffHireDate, isDateBeforeHire, formatHireDateSlash, getPreHireBadgeLabel } from '../utils/staffUtils';
 import { cloudStorage, markLocalMutation } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
@@ -67,6 +68,7 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
 
   const isFiscal = isAccountingYearStaff(selectedStaff);
   const defaultWorkH = isFiscal ? 7.5 : 7.75;
+  const staffHireDate = getStaffHireDate(selectedStaff);
 
   return (
     <View style={styles.calendarContainer}>
@@ -90,11 +92,19 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
             const rType = resolved.type;
             const h = resolved.hours;
             const req = resolved.record;
+            const isBeforeHire = resolved.isBeforeHire || isDateBeforeHire(selectedStaff, d.dateStr);
+            const isHireDay = !!staffHireDate && d.dateStr === staffHireDate;
 
             let displayLabel = '';
             let labelColor = 'white';
 
-            if (rType === '出勤' || rType === '日勤') {
+            if (isBeforeHire && !req) {
+              displayLabel = '入職前';
+              labelColor = '#64748b';
+            } else if (rType === '入職前') {
+              displayLabel = '入職前';
+              labelColor = '#64748b';
+            } else if (rType === '出勤' || rType === '日勤') {
               displayLabel = '出勤';
               labelColor = '#38bdf8';
             } else if (rType === '休日出勤') {
@@ -163,11 +173,20 @@ const CalendarGrid: React.FC<CalendarGridProps> = React.memo(({
             return (
               <TouchableOpacity
                 key={d.dateStr}
-                style={[styles.calendarDayCell, isSelected && styles.calendarDaySelected]}
+                style={[
+                  styles.calendarDayCell,
+                  isBeforeHire && styles.calendarDayBeforeHire,
+                  isHireDay && styles.calendarDayHireStart,
+                  isSelected && styles.calendarDaySelected,
+                ]}
                 onPress={() => onDayPress(d)}
                 activeOpacity={0.6}
               >
-                <ThemeText bold={isSelected} color={d.isH ? '#ef4444' : 'white'} style={{ fontSize: 13, marginBottom: 2 }}>
+                <ThemeText
+                  bold={isSelected || isHireDay}
+                  color={isBeforeHire ? '#64748b' : isHireDay ? '#34d399' : d.isH ? '#ef4444' : 'white'}
+                  style={{ fontSize: 13, marginBottom: 2 }}
+                >
                   {d.day}
                 </ThemeText>
                 <View style={styles.statusLabelContainer}>
@@ -591,7 +610,9 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
         const dDate = new Date(d.dateStr.replace(/-/g, '/'));
 
         let shiftDisplay = type;
-        if (type === '出勤' || type === '日勤') {
+        if (resolved.isBeforeHire && !r) {
+          shiftDisplay = '入職前';
+        } else if (type === '出勤' || type === '日勤') {
           shiftDisplay = '出勤';
         } else if (type === '休日出勤') {
           shiftDisplay = '休日出勤';
@@ -621,7 +642,9 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
         }
 
         const dayIdx = isNaN(dDate.getTime()) ? 0 : dDate.getDay();
-        const style = (d.isH || dayIdx === 0) ? 'color: #ef4444; background-color: #fef2f2;' : (dayIdx === 6 ? 'color: #3b82f6; background-color: #eff6ff;' : '');
+        const style = resolved.isBeforeHire && !r
+          ? 'color: #94a3b8; background-color: #f1f5f9;'
+          : (d.isH || dayIdx === 0) ? 'color: #ef4444; background-color: #fef2f2;' : (dayIdx === 6 ? 'color: #3b82f6; background-color: #eff6ff;' : '');
 
         rowsHtml += `
           <tr style="${style}">
@@ -657,8 +680,33 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
           {/* Header */}
           <View style={styles.modalHeader}>
             <View style={{ flex: 1 }}>
-              <ThemeText variant="h2">{selectedStaff?.name || ''}</ThemeText>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <ThemeText variant="h2">{selectedStaff?.name || ''}</ThemeText>
+                {(() => {
+                  const preHireLabel = getPreHireBadgeLabel(selectedStaff);
+                  const hireDateVal = getStaffHireDate(selectedStaff);
+                  if (preHireLabel) {
+                    return (
+                      <View style={{ backgroundColor: 'rgba(168, 85, 247, 0.16)', borderColor: '#a855f7', borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                        <ThemeText variant="caption" color="#c084fc" bold style={{ fontSize: 10 }}>
+                          {preHireLabel}
+                        </ThemeText>
+                      </View>
+                    );
+                  }
+                  if (hireDateVal) {
+                    return (
+                      <View style={{ backgroundColor: 'rgba(52, 211, 153, 0.12)', borderColor: 'rgba(52, 211, 153, 0.35)', borderWidth: 1, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                        <ThemeText variant="caption" color="#34d399" bold style={{ fontSize: 10 }}>
+                          🌱 入職: {formatHireDateSlash(hireDateVal)}
+                        </ThemeText>
+                      </View>
+                    );
+                  }
+                  return null;
+                })()}
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 }}>
                 <ThemeText variant="caption" color={COLORS.textSecondary}>
                   {activeDate.getFullYear()}年 {activeDate.getMonth() + 1}月
                 </ThemeText>
@@ -721,6 +769,16 @@ export const StaffCalendarModal: React.FC<StaffCalendarModalProps> = React.memo(
             {selectedDay ? (
               <View style={styles.editorSection}>
                 <ThemeText bold style={{ marginBottom: 12 }}>{selectedDay} の確定</ThemeText>
+                {isDateBeforeHire(selectedStaff, selectedDay) && (
+                  <View style={styles.preHireWarningBox}>
+                    <ThemeText variant="caption" color="#c084fc" bold>
+                      🌱 この日付は入職日（{formatHireDateSlash(getStaffHireDate(selectedStaff)) || '未定'}）より前です
+                    </ThemeText>
+                    <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 11, marginTop: 2 }}>
+                      入職日より前の日付は全体カレンダー・集計から自動除外されます（入職日以降の日付は事前にシフト登録可能です）。
+                    </ThemeText>
+                  </View>
+                )}
                 <View style={styles.typeGrid}>
                   {SHIFT_TYPES.map(type => (
                     <TouchableOpacity
@@ -890,7 +948,10 @@ const styles = StyleSheet.create({
   calendarRow: { flexDirection: 'row', justifyContent: 'space-around', marginBottom: 4 },
   calendarHeaderCell: { width: 44, alignItems: 'center', paddingVertical: 4 },
   calendarDayCell: { width: 44, minHeight: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 8, padding: 2 },
-  calendarDaySelected: { backgroundColor: 'rgba(56, 189, 248, 0.2)', borderWidth: 1, borderColor: '#38bdf8' },
+  calendarDayBeforeHire: { backgroundColor: 'rgba(148, 163, 184, 0.08)', opacity: 0.55, borderWidth: 1, borderColor: 'rgba(148, 163, 184, 0.16)' },
+  calendarDayHireStart: { borderWidth: 1, borderColor: 'rgba(52, 211, 153, 0.55)', backgroundColor: 'rgba(52, 211, 153, 0.08)' },
+  calendarDaySelected: { backgroundColor: 'rgba(56, 189, 248, 0.2)', borderWidth: 1, borderColor: '#38bdf8', opacity: 1 },
+  preHireWarningBox: { backgroundColor: 'rgba(168, 85, 247, 0.12)', borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.35)', borderRadius: 10, padding: 10, marginBottom: 12 },
   statusLabelContainer: { minHeight: 18, alignItems: 'center', justifyContent: 'center', width: '100%' },
   statusLabel: { fontSize: 10, textAlign: 'center', width: '100%' },
   editorSection: { backgroundColor: 'rgba(255,255,255,0.05)', padding: 16, borderRadius: 12, marginTop: 8 },

@@ -9,7 +9,15 @@ import {
   UserPlus, Key, Trash2, Eye, EyeOff, Lock, AlertTriangle, UserX, UserCheck, ShieldAlert
 } from 'lucide-react-native';
 import { getMonthInfo, getDayType, isHoliday, getDateStr, normalizeDateStr } from '../utils/dateUtils';
-import { normalizeName } from '../utils/staffUtils';
+import {
+  normalizeName,
+  getStaffHireDate,
+  getStaffShowBeforeHire,
+  isDateBeforeHire,
+  isMonthEntirelyBeforeHire,
+  getPreHireBadgeLabel,
+  formatHireDateSlash,
+} from '../utils/staffUtils';
 import { cloudStorage } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { calculateRemainingLeaveHours, formatRemainingLeave, calculateUsedLeaveHours, calculateMandatoryLeaveStatus } from '../utils/leaveUtils';
@@ -75,6 +83,7 @@ export const calculateMonthlyStats = (
   for (let day = 1; day <= daysInMonthCount; day++) {
     const date = new Date(year, month, day);
     const resolved = resolveStaffDaySchedule(staff, date, scheduleIndex);
+    if (resolved.isBeforeHire || isDateBeforeHire(staff, resolved.dateStr)) continue;
     const rType = resolved.type;
     const req = resolved.record;
 
@@ -189,6 +198,38 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             }
           }
 
+          let hireDate = item.hire_date || item.hireDate || null;
+          let showBeforeHire =
+            item.show_before_hire !== undefined && item.show_before_hire !== null
+              ? !!(item.show_before_hire === true || item.show_before_hire === 'true')
+              : item.showBeforeHire !== undefined && item.showBeforeHire !== null
+              ? !!(item.showBeforeHire === true || item.showBeforeHire === 'true')
+              : false;
+          if (typeof window !== 'undefined') {
+            if (hireDate) {
+              localStorage.setItem(`hire_date_${item.id}`, hireDate);
+              if (item.email) localStorage.setItem(`hire_date_${item.email}`, hireDate);
+              if (item.name) localStorage.setItem(`hire_date_${item.name}`, hireDate);
+            } else if (item.hire_date === undefined) {
+              const lsHire =
+                localStorage.getItem(`hire_date_${item.id}`) ||
+                (item.email ? localStorage.getItem(`hire_date_${item.email}`) : null) ||
+                (item.name ? localStorage.getItem(`hire_date_${item.name}`) : null);
+              if (lsHire) hireDate = lsHire;
+            }
+            if (item.show_before_hire !== undefined && item.show_before_hire !== null) {
+              localStorage.setItem(`show_before_hire_${item.id}`, String(showBeforeHire));
+              if (item.email) localStorage.setItem(`show_before_hire_${item.email}`, String(showBeforeHire));
+              if (item.name) localStorage.setItem(`show_before_hire_${item.name}`, String(showBeforeHire));
+            } else if (item.show_before_hire === undefined) {
+              const lsShow =
+                localStorage.getItem(`show_before_hire_${item.id}`) ??
+                (item.email ? localStorage.getItem(`show_before_hire_${item.email}`) : null) ??
+                (item.name ? localStorage.getItem(`show_before_hire_${item.name}`) : null);
+              if (lsShow === 'true') showBeforeHire = true;
+            }
+          }
+
           return {
             ...item,
             initial_leave_days: initDays,
@@ -196,7 +237,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             leave_start_date: leaveStart,
             leaveStartDate: leaveStart,
             leave_end_date: leaveEnd,
-            leaveEndDate: leaveEnd
+            leaveEndDate: leaveEnd,
+            hire_date: hireDate,
+            hireDate: hireDate,
+            show_before_hire: showBeforeHire,
+            showBeforeHire: showBeforeHire,
           };
         });
         setDebugStaffList(mappedData);
@@ -247,7 +292,9 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const [regStatus, setRegStatus] = useState('常勤');
   const [regLeaveStartDate, setRegLeaveStartDate] = useState('');
   const [regLeaveEndDate, setRegLeaveEndDate] = useState('');
-  const [activeLeaveDatePicker, setActiveLeaveDatePicker] = useState<'start' | 'end' | null>(null);
+  const [regHireDate, setRegHireDate] = useState('');
+  const [regShowBeforeHire, setRegShowBeforeHire] = useState(false);
+  const [activeLeaveDatePicker, setActiveLeaveDatePicker] = useState<'start' | 'end' | 'regHire' | 'newHire' | null>(null);
   const [leavePickerMonth, setLeavePickerMonth] = useState<Date>(new Date());
   const [regInitialLeaveDays, setRegInitialLeaveDays] = useState('20');
   const [editingStaff, setEditingStaff] = useState<any>(null);
@@ -270,6 +317,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const [newJobType, setNewJobType] = useState('PT');
   const [newPlacement, setNewPlacement] = useState('4F');
   const [newStatus, setNewStatus] = useState('常勤');
+  const [newHireDate, setNewHireDate] = useState('');
+  const [newShowBeforeHire, setNewShowBeforeHire] = useState(false);
   const [newInitialLeaveDays, setNewInitialLeaveDays] = useState('20');
   const [newHolidaySetting, setNewHolidaySetting] = useState(false);
   const [showNewHolidayPicker, setShowNewHolidayPicker] = useState(false);
@@ -287,7 +336,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const JOB_TYPES = ['PT', 'OT', 'ST', '助手'];
   const TITLES = ['科長', '科長補佐', '係長', '主査', '主任', '主事', '会計年度'];
   const PLACEMENTS = ['２F', '包括', '4F', '外来', 'フォロー', '兼務', '管理', '事務', '排尿管理', '訪問リハ'];
-  const STATUSES = ['常勤', '時短勤務', '長期休暇', '無効', 'その他'];
+  const STATUSES = ['常勤', '時短勤務', '長期休暇', '入職前', '無効', 'その他'];
 
   const handleOpenRegistration = (staffToEdit: any) => {
     if (!staffToEdit) return;
@@ -321,6 +370,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     }
     setRegLeaveStartDate(leaveStartVal);
     setRegLeaveEndDate(leaveEndVal);
+    setRegHireDate(getStaffHireDate(staffToEdit) || '');
+    setRegShowBeforeHire(getStaffShowBeforeHire(staffToEdit));
     
     // アプリ権限: DBの role カラム（"管理者,スタッフ" 等）を基に判定
     const isUserAdmin = staffToEdit.role?.includes('管理者') || staffToEdit.permissions?.includes('管理者');
@@ -355,6 +406,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     setNewJobType('PT');
     setNewPlacement('4F');
     setNewStatus('常勤');
+    setNewHireDate('');
+    setNewShowBeforeHire(false);
     setNewInitialLeaveDays('20');
     setNewHolidaySetting(false);
     setNewStaffStatusMsg('');
@@ -405,6 +458,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
       const initLeaveDaysNum = parseFloat(newInitialLeaveDays) || 20;
       const cleanEmail = newEmail.trim().toLowerCase();
       const cleanName = newName.trim();
+      const cleanHireDate = newHireDate.trim() ? newHireDate.trim().replace(/\//g, '-').slice(0, 10) : null;
 
       console.log('createStaffApi 呼び出し開始...');
       const result = await createStaffApi({
@@ -420,7 +474,24 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         initial_leave_days: initLeaveDaysNum,
         no_holiday: newHolidaySetting,
         holidaySetting: newHolidaySetting,
+        hire_date: cleanHireDate,
+        hireDate: cleanHireDate,
+        show_before_hire: newShowBeforeHire,
+        showBeforeHire: newShowBeforeHire,
       });
+
+      if (typeof window !== 'undefined') {
+        const createdId = result?.staff?.id;
+        const keys = [createdId, cleanEmail, cleanName].filter(Boolean);
+        keys.forEach((k) => {
+          if (cleanHireDate) {
+            localStorage.setItem(`hire_date_${k}`, cleanHireDate);
+          } else {
+            localStorage.removeItem(`hire_date_${k}`);
+          }
+          localStorage.setItem(`show_before_hire_${k}`, String(newShowBeforeHire));
+        });
+      }
 
       console.log('新規登録成功:', result);
       setNewStaffStatusMsg('🎉 スタッフを新規登録しました！');
@@ -458,6 +529,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
 
       const leaveStart = regStatus === '長期休暇' ? (regLeaveStartDate.trim() || null) : null;
       const leaveEnd = regStatus === '長期休暇' ? (regLeaveEndDate.trim() || null) : null;
+      const finalHireDate = regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null;
 
       const payload = {
         name: regName.trim(),
@@ -469,6 +541,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         status: regStatus,
         leave_start_date: leaveStart,
         leave_end_date: leaveEnd,
+        hire_date: finalHireDate,
+        hireDate: finalHireDate,
+        show_before_hire: regShowBeforeHire,
+        showBeforeHire: regShowBeforeHire,
         no_holiday: regHolidaySetting,
         initial_leave_days: initLeaveDaysNum,
       };
@@ -507,6 +583,16 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             localStorage.removeItem(lKeyEnd2);
             localStorage.removeItem(lKeyEnd3);
           }
+
+          const hireKeys = [editingStaff.id, finalEmail, regName.trim(), editingStaff.email, editingStaff.name].filter(Boolean);
+          hireKeys.forEach((k) => {
+            if (finalHireDate) {
+              localStorage.setItem(`hire_date_${k}`, finalHireDate);
+            } else {
+              localStorage.removeItem(`hire_date_${k}`);
+            }
+            localStorage.setItem(`show_before_hire_${k}`, String(regShowBeforeHire));
+          });
         }
 
         // サーバーサイド API 呼び出し (Auth & Staff 同期更新)
@@ -540,6 +626,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
               leaveStartDate: leaveStart,
               leave_end_date: leaveEnd,
               leaveEndDate: leaveEnd,
+              hire_date: finalHireDate,
+              hireDate: finalHireDate,
+              show_before_hire: regShowBeforeHire,
+              showBeforeHire: regShowBeforeHire,
             };
           }
           return s;
@@ -854,8 +944,23 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                 isLongTerm = true;
               }
             }
+            const preHireBadge = getPreHireBadgeLabel(staff, todayStr);
+            const isPreHireNow = !!preHireBadge;
+            const isMonthPreHire = isMonthEntirelyBeforeHire(
+              staff,
+              activeDate.getFullYear(),
+              activeDate.getMonth() + 1
+            );
             return (
-              <ThemeCard key={staff.id} style={[styles.staffCard, isLongTerm && { opacity: 0.6 }, isInactive && { opacity: 0.45, borderColor: '#ef4444' }]}>
+              <ThemeCard
+                key={staff.id}
+                style={[
+                  styles.staffCard,
+                  isLongTerm && { opacity: 0.6 },
+                  isPreHireNow && !isInactive && { borderColor: 'rgba(168, 85, 247, 0.35)' },
+                  isInactive && { opacity: 0.45, borderColor: '#ef4444' },
+                ]}
+              >
                 <View style={styles.cardHeader}>
                   <TouchableOpacity style={{ flex: 1 }} onPress={() => { setSelectedStaff(staff); setIsCalendarModalVisible(true); }}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -865,6 +970,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                           <ThemeText style={styles.badgeText}>{staff?.role || staff?.position}</ThemeText>
                         </View>
                       ) : null}
+                      {preHireBadge && !isInactive && (
+                        <View style={[styles.badge, { backgroundColor: 'rgba(168, 85, 247, 0.18)', borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.45)' }]}>
+                          <ThemeText style={[styles.badgeText, { color: '#c084fc' }]}>{preHireBadge}</ThemeText>
+                        </View>
+                      )}
                       {isInactive && (
                         <View style={[styles.badge, { backgroundColor: 'rgba(239, 68, 68, 0.2)' }]}>
                           <ThemeText style={[styles.badgeText, { color: '#ef4444' }]}>無効（停止中）</ThemeText>
@@ -893,22 +1003,30 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                     <Calendar size={18} color="#38bdf8" />
                   </TouchableOpacity>
                 </View>
-                <View style={styles.statsGrid}>
-                  <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>平日</ThemeText><ThemeText bold>{stats?.workDays || 0}日</ThemeText></View>
-                  <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>休出</ThemeText><ThemeText bold color="#f87171">{stats?.holidayWorkDays || 0}日</ThemeText></View>
-                  <View style={styles.statBox}>
-                    <ThemeText variant="caption" color={COLORS.textSecondary}>残年休</ThemeText>
-                    <ThemeText bold color="#38bdf8">
-                      {cardData?.remLeaveText || '0.0日'}
+                {isMonthPreHire ? (
+                  <View style={[styles.statsGrid, { justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(168, 85, 247, 0.08)', borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.2)' }]}>
+                    <ThemeText variant="caption" color="#c084fc" bold>
+                      {activeDate.getMonth() + 1}月は入職前（全体カレンダー・集計対象外 / 個人カレンダーから事前シフト作成可能）
                     </ThemeText>
                   </View>
-                  <View style={styles.statBox}>
-                    <ThemeText variant="caption" color={COLORS.textSecondary}>5日必修</ThemeText>
-                    <ThemeText bold color={cardData?.mStatus?.isCompleted ? '#10b981' : '#f59e0b'} style={{ fontSize: 11 }}>
-                      {cardData?.mStatus?.displayText || ''}
-                    </ThemeText>
+                ) : (
+                  <View style={styles.statsGrid}>
+                    <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>平日</ThemeText><ThemeText bold>{stats?.workDays || 0}日</ThemeText></View>
+                    <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>休出</ThemeText><ThemeText bold color="#f87171">{stats?.holidayWorkDays || 0}日</ThemeText></View>
+                    <View style={styles.statBox}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary}>残年休</ThemeText>
+                      <ThemeText bold color="#38bdf8">
+                        {cardData?.remLeaveText || '0.0日'}
+                      </ThemeText>
+                    </View>
+                    <View style={styles.statBox}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary}>5日必修</ThemeText>
+                      <ThemeText bold color={cardData?.mStatus?.isCompleted ? '#10b981' : '#f59e0b'} style={{ fontSize: 11 }}>
+                        {cardData?.mStatus?.displayText || ''}
+                      </ThemeText>
+                    </View>
                   </View>
-                </View>
+                )}
               </ThemeCard>
             );
           })}
@@ -1070,6 +1188,81 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                       <ThemeText bold={newStatus === s} color={newStatus === s ? 'white' : COLORS.textSecondary}>{s}</ThemeText>
                     </TouchableOpacity>
                   ))}
+                </View>
+
+                {/* 入職日・入職前表示設定（新規登録） */}
+                <View style={{ marginTop: 12, padding: 12, backgroundColor: 'rgba(168, 85, 247, 0.06)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.2)' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <ThemeText variant="label" style={{ color: '#c084fc' }}>🌱 入職日（YYYY-MM-DD / 任意）</ThemeText>
+                    {newHireDate ? (
+                      <TouchableOpacity onPress={() => setNewHireDate('')} style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                        <ThemeText variant="caption" color="#f87171" style={{ fontSize: 11 }}>クリア</ThemeText>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 8, fontSize: 11 }}>
+                    未入力の場合は従来通り即時有効になります。未来日を指定すると入職日以降から自動で稼働対象になります。
+                  </ThemeText>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={newHireDate}
+                      onChange={(e: any) => setNewHireDate(e.target.value)}
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        color: '#ffffff',
+                        fontSize: 14,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        outline: 'none',
+                        colorScheme: 'dark',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12 }]}
+                      onPress={() => {
+                        const d = newHireDate ? new Date(newHireDate.replace(/-/g, '/')) : new Date();
+                        setLeavePickerMonth(isNaN(d.getTime()) ? new Date() : d);
+                        setActiveLeaveDatePicker('newHire');
+                      }}
+                    >
+                      <ThemeText color={newHireDate ? 'white' : 'rgba(255,255,255,0.3)'}>
+                        {newHireDate || '入職日を選択（未設定＝即時有効）'}
+                      </ThemeText>
+                      <Calendar size={16} color={COLORS.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+
+                  {(newHireDate || newStatus === '入職前') && (
+                    <View style={{ marginTop: 12 }}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 6 }}>
+                        入職前のカレンダー表示
+                      </ThemeText>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TouchableOpacity
+                          style={[styles.typeBtn, { flex: 1 }, !newShowBeforeHire && styles.typeBtnActive]}
+                          onPress={() => setNewShowBeforeHire(false)}
+                        >
+                          <ThemeText bold={!newShowBeforeHire} color={!newShowBeforeHire ? 'white' : COLORS.textSecondary} style={{ fontSize: 12 }}>
+                            非表示（推奨）
+                          </ThemeText>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.typeBtn, { flex: 1 }, newShowBeforeHire && styles.typeBtnActive]}
+                          onPress={() => setNewShowBeforeHire(true)}
+                        >
+                          <ThemeText bold={newShowBeforeHire} color={newShowBeforeHire ? 'white' : COLORS.textSecondary} style={{ fontSize: 12 }}>
+                            表示する
+                          </ThemeText>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
                 </View>
 
                 <ThemeText variant="label" style={{ marginBottom: 6, marginTop: 14 }}>付与年休数 (日数)</ThemeText>
@@ -1327,6 +1520,81 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   </View>
                 )}
 
+                {/* 入職日・入職前表示設定（編集） */}
+                <View style={{ marginTop: 12, padding: 12, backgroundColor: 'rgba(168, 85, 247, 0.06)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.2)' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <ThemeText variant="label" style={{ color: '#c084fc' }}>🌱 入職日（YYYY-MM-DD / 任意）</ThemeText>
+                    {regHireDate ? (
+                      <TouchableOpacity onPress={() => setRegHireDate('')} style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                        <ThemeText variant="caption" color="#f87171" style={{ fontSize: 11 }}>クリア</ThemeText>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 8, fontSize: 11 }}>
+                    未入力の場合は従来通り即時有効です。入職日より前の日付ではカレンダー・集計・自動シフト生成から自動除外されます。
+                  </ThemeText>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={regHireDate}
+                      onChange={(e: any) => setRegHireDate(e.target.value)}
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        color: '#ffffff',
+                        fontSize: 14,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        outline: 'none',
+                        colorScheme: 'dark',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12 }]}
+                      onPress={() => {
+                        const d = regHireDate ? new Date(regHireDate.replace(/-/g, '/')) : new Date();
+                        setLeavePickerMonth(isNaN(d.getTime()) ? new Date() : d);
+                        setActiveLeaveDatePicker('regHire');
+                      }}
+                    >
+                      <ThemeText color={regHireDate ? 'white' : 'rgba(255,255,255,0.3)'}>
+                        {regHireDate || '入職日を選択（未設定＝即時有効）'}
+                      </ThemeText>
+                      <Calendar size={16} color={COLORS.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+
+                  {(regHireDate || regStatus === '入職前') && (
+                    <View style={{ marginTop: 12 }}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 6 }}>
+                        入職前のカレンダー表示
+                      </ThemeText>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TouchableOpacity
+                          style={[styles.typeBtn, { flex: 1 }, !regShowBeforeHire && styles.typeBtnActive]}
+                          onPress={() => setRegShowBeforeHire(false)}
+                        >
+                          <ThemeText bold={!regShowBeforeHire} color={!regShowBeforeHire ? 'white' : COLORS.textSecondary} style={{ fontSize: 12 }}>
+                            非表示（推奨）
+                          </ThemeText>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.typeBtn, { flex: 1 }, regShowBeforeHire && styles.typeBtnActive]}
+                          onPress={() => setRegShowBeforeHire(true)}
+                        >
+                          <ThemeText bold={regShowBeforeHire} color={regShowBeforeHire ? 'white' : COLORS.textSecondary} style={{ fontSize: 12 }}>
+                            表示する
+                          </ThemeText>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+                </View>
+
                 <ThemeText variant="label" style={{ marginBottom: 8, marginTop: 14 }}>休日設定 (自動割当条件)</ThemeText>
                 <TouchableOpacity 
                   style={styles.selectRowBtn}
@@ -1516,7 +1784,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
           <View style={{ width: '90%', maxWidth: 360, backgroundColor: '#0f172a', borderRadius: 24, padding: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <ThemeText variant="h2">
-                {activeLeaveDatePicker === 'start' ? '休暇開始日を選択' : '休暇終了日を選択'}
+                {activeLeaveDatePicker === 'start'
+                  ? '休暇開始日を選択'
+                  : activeLeaveDatePicker === 'end'
+                  ? '休暇終了日を選択'
+                  : '入職日を選択'}
               </ThemeText>
               <TouchableOpacity onPress={() => setActiveLeaveDatePicker(null)}>
                 <X size={20} color={COLORS.textSecondary} />
@@ -1557,9 +1829,14 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                 if (d.empty) {
                   return <View key={`empty-${idx}`} style={{ width: `${100 / 7}%`, height: 40 }} />;
                 }
-                const isSelected = activeLeaveDatePicker === 'start' 
-                  ? regLeaveStartDate === d.dateStr 
-                  : regLeaveEndDate === d.dateStr;
+                const isSelected =
+                  activeLeaveDatePicker === 'start'
+                    ? regLeaveStartDate === d.dateStr
+                    : activeLeaveDatePicker === 'end'
+                    ? regLeaveEndDate === d.dateStr
+                    : activeLeaveDatePicker === 'regHire'
+                    ? regHireDate === d.dateStr
+                    : newHireDate === d.dateStr;
                 return (
                   <TouchableOpacity
                     key={d.dateStr}
@@ -1574,8 +1851,12 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                     onPress={() => {
                       if (activeLeaveDatePicker === 'start') {
                         setRegLeaveStartDate(d.dateStr);
-                      } else {
+                      } else if (activeLeaveDatePicker === 'end') {
                         setRegLeaveEndDate(d.dateStr);
+                      } else if (activeLeaveDatePicker === 'regHire') {
+                        setRegHireDate(d.dateStr);
+                      } else if (activeLeaveDatePicker === 'newHire') {
+                        setNewHireDate(d.dateStr);
                       }
                       setActiveLeaveDatePicker(null);
                     }}
@@ -1597,7 +1878,9 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                 style={{ flex: 1, height: 44, borderRadius: 10, backgroundColor: 'rgba(239, 68, 68, 0.15)', borderWidth: 1, borderColor: 'rgba(239, 68, 68, 0.3)', justifyContent: 'center', alignItems: 'center' }} 
                 onPress={() => {
                   if (activeLeaveDatePicker === 'start') setRegLeaveStartDate('');
-                  else setRegLeaveEndDate('');
+                  else if (activeLeaveDatePicker === 'end') setRegLeaveEndDate('');
+                  else if (activeLeaveDatePicker === 'regHire') setRegHireDate('');
+                  else if (activeLeaveDatePicker === 'newHire') setNewHireDate('');
                   setActiveLeaveDatePicker(null);
                 }}
               >

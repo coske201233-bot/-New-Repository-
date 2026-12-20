@@ -6,6 +6,9 @@
     "noEmit": true,
     "jsx": "react-native",
     "moduleResolution": "bundler",
+    "typeRoots": [
+      "./node_modules/@types"
+    ],
     "allowJs": true,
     "esModuleInterop": true,
     "lib": [

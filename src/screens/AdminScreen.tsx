@@ -9,6 +9,15 @@ import {
   BarChart2, TrendingUp, ChevronDown, ChevronUp, Award, Layers, Calendar
 } from 'lucide-react-native';
 import { getMonthInfo, normalizeName, formatDate, getDayType, normalizeDateStr } from '../utils/dateUtils';
+import {
+  getStaffHireDate,
+  isDateBeforeHire,
+  isMonthEntirelyBeforeHire,
+  isYearEntirelyBeforeHire,
+  isMidMonthHire,
+  getPreHireBadgeLabel,
+  formatHireDateSlash,
+} from '../utils/staffUtils';
 import { cloudStorage } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
@@ -208,7 +217,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
 
     return staffList
       .filter(s => {
-        if (!s || s.status === '無効' || s.status === '入職前') return false;
+        if (!s || s.status === '無効' || isYearEntirelyBeforeHire(s, targetYear)) return false;
         return true;
       })
       .map(s => {
@@ -315,7 +324,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
       }
       if (typeof calculateStaffMonthlyNonWorkingHours === 'function' && Array.isArray(staffList)) {
         return staffList
-          .filter(s => s && s.status !== '無効' && s.status !== '入職前')
+          .filter(s => s && s.status !== '無効' && !isMonthEntirelyBeforeHire(s, selectedExemptYear, selectedExemptMonth))
           .map(s => calculateStaffMonthlyNonWorkingHours(s, allCalendarData, selectedExemptYear, selectedExemptMonth));
       }
     } catch (err) {
@@ -1024,12 +1033,13 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
 
       // 行データ
       let rowsHtml = '';
-      // 長期休暇・入職前のスタッフのみ除外
+      // 長期休暇・無効・対象月全体が入職前のスタッフのみ除外
       const listToPrint = staffList.filter(s => {
+        if (!s || s.status === '無効') return false;
         const start = (s.leave_start_date || s.leaveStartDate || '').slice(0, 7).trim();
         const end = (s.leave_end_date || s.leaveEndDate || '').slice(0, 7).trim();
         const isLeavePeriod = (start && end) ? (start <= currentMonthKey && currentMonthKey <= end) : start ? (start <= currentMonthKey) : end ? (currentMonthKey <= end) : true;
-        if ((s.status === '長期休暇' && isLeavePeriod) || s.status === '入職前') return false;
+        if ((s.status === '長期休暇' && isLeavePeriod) || isMonthEntirelyBeforeHire(s, year, month)) return false;
         return true;
       });
 
@@ -1056,6 +1066,11 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
             const staffId = String(s.id || '').trim();
             const staffNameNormalized = normalizeName(s.name);
             const targetDateStr = normalizeDateStr(d.dateStr);
+
+            if (isDateBeforeHire(s, targetDateStr)) {
+              row += `<td style="background-color: #f1f5f9; color: #94a3b8;">-</td>`;
+              return;
+            }
 
             // 対象日のバケットから対象スタッフのレコードのみを O(当日件数) で抽出
             const dateBucket = monthDataByDate.get(targetDateStr) || [];
@@ -1633,8 +1648,12 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                           : lEndMonth
                           ? currentMonthStr <= lEndMonth
                           : true);
-                      const isPreJoin = statusStr === '入職前';
-                      const isSkippedThisMonth = isCurrentMonthLeave || isPreJoin;
+                      const staffHireDate = getStaffHireDate(staff);
+                      const preHireTodayLabel = getPreHireBadgeLabel(staff);
+                      const isEntireMonthPreHire = isMonthEntirelyBeforeHire(staff, currentYear, currentMonth + 1);
+                      const isMidMonthHireHere = isMidMonthHire(staff, currentYear, currentMonth + 1);
+                      const isPreJoin = isEntireMonthPreHire || !!preHireTodayLabel;
+                      const isSkippedThisMonth = isCurrentMonthLeave || isEntireMonthPreHire;
 
                       return (
                         <View
@@ -1694,8 +1713,14 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                                 </View>
                               ) : isPreJoin ? (
                                 <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(168, 85, 247, 0.16)', borderColor: '#a855f7' }]}>
-                                  <ThemeText variant="caption" bold color="#a855f7" style={{ fontSize: 10 }}>
-                                    🌱 入職前（自動割当スキップ）
+                                  <ThemeText variant="caption" bold color="#c084fc" style={{ fontSize: 10 }}>
+                                    {isEntireMonthPreHire
+                                      ? staffHireDate
+                                        ? `🌱 入職前（${formatHireDateSlash(staffHireDate)}〜）・当月スキップ`
+                                        : '🌱 入職前（自動割当スキップ）'
+                                      : isMidMonthHireHere && staffHireDate
+                                      ? `🌱 入職前（${formatHireDateSlash(staffHireDate)}〜）・入職日以降割当`
+                                      : `${preHireTodayLabel || '🌱 入職前'}・当月稼働予定`}
                                   </ThemeText>
                                 </View>
                               ) : statusStr === '時短勤務' ? (

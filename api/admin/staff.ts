@@ -290,6 +290,11 @@ export default async function handler(req: any, res: any) {
 
         const lStart = s.leave_start_date || matchingAuth?.user_metadata?.leave_start_date || null;
         const lEnd = s.leave_end_date || matchingAuth?.user_metadata?.leave_end_date || null;
+        const hDate = s.hire_date ?? s.hireDate ?? matchingAuth?.user_metadata?.hire_date ?? null;
+        const showBefore =
+          s.show_before_hire !== undefined && s.show_before_hire !== null
+            ? !!(s.show_before_hire === true || s.show_before_hire === 'true')
+            : matchingAuth?.user_metadata?.show_before_hire === true;
 
         return {
           ...s,
@@ -297,6 +302,10 @@ export default async function handler(req: any, res: any) {
           leaveStartDate: lStart,
           leave_end_date: lEnd,
           leaveEndDate: lEnd,
+          hire_date: hDate,
+          hireDate: hDate,
+          show_before_hire: showBefore,
+          showBeforeHire: showBefore,
           auth_user_id: matchingAuth?.id || s.user_id || null,
           has_auth_account: !!matchingAuth,
           banned: !!matchingAuth?.banned_until,
@@ -336,6 +345,10 @@ export default async function handler(req: any, res: any) {
             no_holiday,
             holidaySetting,
             initial_leave_days,
+            hire_date,
+            hireDate,
+            show_before_hire,
+            showBeforeHire,
           } = effectivePayload;
 
           if (!name || !email || !password) {
@@ -346,6 +359,17 @@ export default async function handler(req: any, res: any) {
 
           const cleanEmail = email.trim().toLowerCase();
           const cleanName = name.trim();
+          const rawHireDate = hire_date !== undefined ? hire_date : hireDate;
+          const cleanHireDate =
+            rawHireDate && typeof rawHireDate === 'string' && rawHireDate.trim()
+              ? rawHireDate.trim().replace(/\//g, '-').slice(0, 10)
+              : null;
+          const finalShowBeforeHire =
+            show_before_hire !== undefined
+              ? !!show_before_hire
+              : showBeforeHire !== undefined
+              ? !!showBeforeHire
+              : false;
           const appRole =
             role && (role.includes('管理者') || role === 'admin')
               ? '管理者,スタッフ'
@@ -363,6 +387,8 @@ export default async function handler(req: any, res: any) {
                 role: appRole,
                 position: position || 'スタッフ',
                 profession: jobType || profession || 'スタッフ',
+                hire_date: cleanHireDate,
+                show_before_hire: finalShowBeforeHire,
               },
             });
 
@@ -403,6 +429,12 @@ export default async function handler(req: any, res: any) {
           if (initial_leave_days !== undefined && !isNaN(Number(initial_leave_days))) {
             baseStaffPayload.initial_leave_days = Number(initial_leave_days);
           }
+          if (cleanHireDate !== null) {
+            baseStaffPayload.hire_date = cleanHireDate;
+          }
+          if (finalShowBeforeHire) {
+            baseStaffPayload.show_before_hire = true;
+          }
 
           // 1-3. 新規スタッフのローテーション順番 (rotation_order) を自動採番
           // ローテーション対象スタッフの場合は現在の最大値 + 1（末尾）、対象外職種・設定の場合は null
@@ -436,10 +468,18 @@ export default async function handler(req: any, res: any) {
             .single();
 
           if (insertErr) {
-            // もし profession / initial_leave_days カラム起因等の場合は調整して再試行
+            // もし profession / initial_leave_days / hire_date / show_before_hire カラム起因等の場合は調整して再試行
             console.warn('Initial insert attempt error:', insertErr.message);
             const fallbackPayload = { ...baseStaffPayload };
-            delete fallbackPayload.initial_leave_days;
+            if (insertErr.message?.includes('initial_leave_days') || insertErr.code === '42703') {
+              delete fallbackPayload.initial_leave_days;
+            }
+            if (insertErr.message?.includes('hire_date') || insertErr.code === '42703') {
+              delete fallbackPayload.hire_date;
+            }
+            if (insertErr.message?.includes('show_before_hire') || insertErr.code === '42703') {
+              delete fallbackPayload.show_before_hire;
+            }
             if (jobType || profession) {
               fallbackPayload.job_type = jobType || profession;
             }
@@ -450,7 +490,22 @@ export default async function handler(req: any, res: any) {
               .single();
 
             if (fallbackErr) {
-              insertStaffError = fallbackErr;
+              // さらに job_type が無い場合は除外して最小ペイロードで再試行
+              const minimalPayload = { ...fallbackPayload };
+              delete minimalPayload.job_type;
+              delete minimalPayload.initial_leave_days;
+              delete minimalPayload.hire_date;
+              delete minimalPayload.show_before_hire;
+              const { data: minimalInserted, error: minimalErr } = await supabaseAdmin
+                .from('staff')
+                .insert([minimalPayload])
+                .select()
+                .single();
+              if (minimalErr) {
+                insertStaffError = minimalErr;
+              } else {
+                newStaff = minimalInserted;
+              }
             } else {
               newStaff = fallbackInserted;
             }
@@ -471,8 +526,21 @@ export default async function handler(req: any, res: any) {
 
           // 全体の連番（1, 2, 3...）を再整備して歯抜けを防止
           const reindexedList = await reindexStaffRotationOrder(supabaseAdmin);
-          const refreshedNewStaff =
+          const refreshedNewStaffRaw =
             reindexedList.find((s: any) => s.id === newStaff?.id) || newStaff;
+          const refreshedNewStaff = {
+            ...refreshedNewStaffRaw,
+            hire_date: refreshedNewStaffRaw?.hire_date ?? cleanHireDate,
+            hireDate: refreshedNewStaffRaw?.hire_date ?? cleanHireDate,
+            show_before_hire:
+              refreshedNewStaffRaw?.show_before_hire !== undefined
+                ? !!refreshedNewStaffRaw.show_before_hire
+                : finalShowBeforeHire,
+            showBeforeHire:
+              refreshedNewStaffRaw?.show_before_hire !== undefined
+                ? !!refreshedNewStaffRaw.show_before_hire
+                : finalShowBeforeHire,
+          };
 
           return res.status(201).json({
             success: true,
@@ -504,6 +572,10 @@ export default async function handler(req: any, res: any) {
             leave_end_date,
             leaveStartDate,
             leaveEndDate,
+            hire_date,
+            hireDate,
+            show_before_hire,
+            showBeforeHire,
             rotation_order,
           } = effectivePayload;
 
@@ -515,6 +587,19 @@ export default async function handler(req: any, res: any) {
           const isLongTerm = status === '長期休暇';
           const finalLeaveStartDate = isLongTerm ? (leave_start_date !== undefined ? leave_start_date : leaveStartDate) : null;
           const finalLeaveEndDate = isLongTerm ? (leave_end_date !== undefined ? leave_end_date : leaveEndDate) : null;
+
+          const hasHireDateParam = hire_date !== undefined || hireDate !== undefined;
+          const rawHireDateParam = hire_date !== undefined ? hire_date : hireDate;
+          const finalHireDate = hasHireDateParam
+            ? rawHireDateParam && typeof rawHireDateParam === 'string' && rawHireDateParam.trim()
+              ? rawHireDateParam.trim().replace(/\//g, '-').slice(0, 10)
+              : null
+            : undefined;
+
+          const hasShowBeforeHireParam = show_before_hire !== undefined || showBeforeHire !== undefined;
+          const finalShowBeforeHire = hasShowBeforeHireParam
+            ? !!(show_before_hire !== undefined ? show_before_hire : showBeforeHire)
+            : undefined;
 
           // 既存の staff レコードを取得して user_id / email を確認
           const { data: existingStaff } = await supabaseAdmin
@@ -552,6 +637,8 @@ export default async function handler(req: any, res: any) {
               ...((jobType || profession) && { profession: jobType || profession }),
               ...(finalLeaveStartDate !== undefined && { leave_start_date: finalLeaveStartDate }),
               ...(finalLeaveEndDate !== undefined && { leave_end_date: finalLeaveEndDate }),
+              ...(finalHireDate !== undefined && { hire_date: finalHireDate }),
+              ...(finalShowBeforeHire !== undefined && { show_before_hire: finalShowBeforeHire }),
             };
 
             const { error: authUpdateError } = await supabaseAdmin.auth.admin.updateUserById(
@@ -577,6 +664,8 @@ export default async function handler(req: any, res: any) {
           if (appRole !== undefined) staffUpdatePayload.role = appRole;
           if (finalLeaveStartDate !== undefined) staffUpdatePayload.leave_start_date = finalLeaveStartDate;
           if (finalLeaveEndDate !== undefined) staffUpdatePayload.leave_end_date = finalLeaveEndDate;
+          if (finalHireDate !== undefined) staffUpdatePayload.hire_date = finalHireDate;
+          if (finalShowBeforeHire !== undefined) staffUpdatePayload.show_before_hire = finalShowBeforeHire;
           if (no_holiday !== undefined) {
             staffUpdatePayload.no_holiday = !!no_holiday;
           } else if (holidaySetting !== undefined) {
@@ -593,11 +682,20 @@ export default async function handler(req: any, res: any) {
             .select()
             .single();
 
-          if (staffUpdateErr && (staffUpdateErr.message?.includes('leave_start_date') || staffUpdateErr.message?.includes('leave_end_date') || staffUpdateErr.code === '42703')) {
-            console.warn('Staff update without leave date columns fallback:', staffUpdateErr.message);
+          if (
+            staffUpdateErr &&
+            (staffUpdateErr.message?.includes('leave_start_date') ||
+              staffUpdateErr.message?.includes('leave_end_date') ||
+              staffUpdateErr.message?.includes('hire_date') ||
+              staffUpdateErr.message?.includes('show_before_hire') ||
+              staffUpdateErr.code === '42703')
+          ) {
+            console.warn('Staff update without optional date/hire columns fallback:', staffUpdateErr.message);
             const fallbackPayload = { ...staffUpdatePayload };
             delete fallbackPayload.leave_start_date;
             delete fallbackPayload.leave_end_date;
+            delete fallbackPayload.hire_date;
+            delete fallbackPayload.show_before_hire;
             const resFallback = await supabaseAdmin
               .from('staff')
               .update(fallbackPayload)
@@ -615,8 +713,15 @@ export default async function handler(req: any, res: any) {
 
           // 職種・所属・土日祝休み・ステータスの変更に伴いローテーション対象状態が変わった場合も含め、連番を再整備
           const reindexedList = await reindexStaffRotationOrder(supabaseAdmin);
-          const refreshedStaff =
+          const refreshedStaffRaw =
             reindexedList.find((s: any) => s.id === targetStaffId) || updatedStaff;
+          const refreshedStaff = {
+            ...refreshedStaffRaw,
+            ...(finalHireDate !== undefined ? { hire_date: finalHireDate, hireDate: finalHireDate } : {}),
+            ...(finalShowBeforeHire !== undefined
+              ? { show_before_hire: finalShowBeforeHire, showBeforeHire: finalShowBeforeHire }
+              : {}),
+          };
 
           return res.status(200).json({
             success: true,

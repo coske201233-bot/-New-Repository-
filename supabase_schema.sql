@@ -14,8 +14,17 @@ CREATE TABLE IF NOT EXISTS staff (
   is_approved BOOLEAN DEFAULT FALSE,
   is_locked BOOLEAN DEFAULT FALSE,
   locked_months JSONB,
+  leave_start_date TEXT,
+  leave_end_date TEXT,
+  hire_date TEXT,
+  show_before_hire BOOLEAN DEFAULT FALSE,
+  rotation_order INTEGER,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Migration for existing staff table (idempotent)
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS hire_date TEXT;
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS show_before_hire BOOLEAN DEFAULT FALSE;
 
 -- Requests table
 CREATE TABLE IF NOT EXISTS requests (

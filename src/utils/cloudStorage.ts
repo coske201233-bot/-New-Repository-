@@ -43,6 +43,10 @@ export const STAFF_MAP = {
   leaveEndDate: 'leave_end_date',
   leave_start_date: 'leave_start_date',
   leave_end_date: 'leave_end_date',
+  hireDate: 'hire_date',
+  hire_date: 'hire_date',
+  showBeforeHire: 'show_before_hire',
+  show_before_hire: 'show_before_hire',
   pin: 'pin', 
   userId: 'user_id', 
   isLocked: 'is_locked', 
@@ -132,12 +136,56 @@ export const cloudStorage = {
             lEnd = lsEnd;
           }
         }
+        let hDate = mapped.hire_date || mapped.hireDate || s.hire_date || s.hireDate || null;
+        let showBefore =
+          s.show_before_hire !== undefined && s.show_before_hire !== null
+            ? !!(s.show_before_hire === true || s.show_before_hire === 'true')
+            : mapped.show_before_hire !== undefined && mapped.show_before_hire !== null
+            ? !!(mapped.show_before_hire === true || mapped.show_before_hire === 'true')
+            : false;
+
+        if (typeof window !== 'undefined') {
+          if (hDate) {
+            localStorage.setItem(`hire_date_${s.id}`, hDate);
+            if (s.email) localStorage.setItem(`hire_date_${s.email}`, hDate);
+            if (s.name) localStorage.setItem(`hire_date_${s.name}`, hDate);
+          } else if (s.hire_date === undefined) {
+            // DBに hire_date カラムがまだ存在しない場合のみ localStorage から復元
+            const lsHire =
+              localStorage.getItem(`hire_date_${s.id}`) ||
+              (s.email ? localStorage.getItem(`hire_date_${s.email}`) : null) ||
+              (s.name ? localStorage.getItem(`hire_date_${s.name}`) : null);
+            if (lsHire) hDate = lsHire;
+          } else {
+            // DBに hire_date カラムがあり明示的に null の場合はキャッシュもクリア
+            localStorage.removeItem(`hire_date_${s.id}`);
+            if (s.email) localStorage.removeItem(`hire_date_${s.email}`);
+            if (s.name) localStorage.removeItem(`hire_date_${s.name}`);
+          }
+
+          if (s.show_before_hire !== undefined && s.show_before_hire !== null) {
+            localStorage.setItem(`show_before_hire_${s.id}`, String(showBefore));
+            if (s.email) localStorage.setItem(`show_before_hire_${s.email}`, String(showBefore));
+            if (s.name) localStorage.setItem(`show_before_hire_${s.name}`, String(showBefore));
+          } else if (s.show_before_hire === undefined) {
+            const lsShow =
+              localStorage.getItem(`show_before_hire_${s.id}`) ??
+              (s.email ? localStorage.getItem(`show_before_hire_${s.email}`) : null) ??
+              (s.name ? localStorage.getItem(`show_before_hire_${s.name}`) : null);
+            if (lsShow === 'true') showBefore = true;
+          }
+        }
+
         return {
           ...mapped,
           leave_start_date: lStart,
           leaveStartDate: lStart,
           leave_end_date: lEnd,
           leaveEndDate: lEnd,
+          hire_date: hDate,
+          hireDate: hDate,
+          show_before_hire: showBefore,
+          showBeforeHire: showBefore,
           rotation_order: s.rotation_order ?? mapped.rotation_order ?? mapped.rotationOrder ?? null,
           rotationOrder: s.rotation_order ?? mapped.rotation_order ?? mapped.rotationOrder ?? null,
         };
@@ -162,6 +210,7 @@ export const cloudStorage = {
       'noHoliday', 'phone', 'password', 'createdAt', 'isApproved', 'pin',
       'isLocked', 'lockedMonths', 'initialLeaveDays', 'initial_leave_days',
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
+      'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
       'rotationOrder', 'rotation_order'
     ];
     const filtered = staff.map(s => {
@@ -170,7 +219,22 @@ export const cloudStorage = {
       if (s.user_id) obj.user_id = s.user_id; // Add user_id if present
       return mapToSql(obj, STAFF_MAP);
     });
-    const { error } = await supabase.from('staff').upsert(filtered, { onConflict: 'id' });
+    let { error } = await supabase.from('staff').upsert(filtered, { onConflict: 'id' });
+    if (
+      error &&
+      (error.code === '42703' ||
+        error.message?.includes('hire_date') ||
+        error.message?.includes('show_before_hire'))
+    ) {
+      const fallbackFiltered = filtered.map((row: any) => {
+        const copy = { ...row };
+        delete copy.hire_date;
+        delete copy.show_before_hire;
+        return copy;
+      });
+      const retry = await supabase.from('staff').upsert(fallbackFiltered, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) {
       console.error('❌ Staff sync error:', error);
       let msg = `Staff save failed: ${error.message} (${error.code})`;
@@ -188,13 +252,27 @@ export const cloudStorage = {
       'noHoliday', 'isApproved', 'permissions', 'password', 'isLocked', 
       'lockedMonths', 'initialLeaveDays', 'initial_leave_days',
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
+      'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
       'rotationOrder', 'rotation_order'
     ];
     const obj: any = {};
     validKeys.forEach(k => { if (s[k] !== undefined) obj[k] = s[k]; });
     
     try {
-      const { error } = await supabase.from('staff').upsert(mapToSql(obj, STAFF_MAP), { onConflict: 'id' });
+      const mappedPayload = mapToSql(obj, STAFF_MAP);
+      let { error } = await supabase.from('staff').upsert(mappedPayload, { onConflict: 'id' });
+      if (
+        error &&
+        (error.code === '42703' ||
+          error.message?.includes('hire_date') ||
+          error.message?.includes('show_before_hire'))
+      ) {
+        const fallbackPayload = { ...mappedPayload };
+        delete fallbackPayload.hire_date;
+        delete fallbackPayload.show_before_hire;
+        const retry = await supabase.from('staff').upsert(fallbackPayload, { onConflict: 'id' });
+        error = retry.error;
+      }
       if (error) {
         console.error('SUPABASE INSERT ERROR (upsertSingleStaff):', error);
         throw error;

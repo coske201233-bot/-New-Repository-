@@ -5,6 +5,7 @@ import { ThemeCard } from '../components/ThemeCard';
 import { COLORS, SPACING, BORDER_RADIUS } from '../theme/theme';
 import { ChevronLeft, ChevronRight, Users, Shield, UserMinus, XCircle, Check, LogOut, Edit3, Trash2, Move, Copy, Calendar as CalendarIcon, ArrowRight } from 'lucide-react-native';
 import { getDayType, formatDate, getDateStr, normalizeName } from '../utils/dateUtils';
+import { isHiddenBeforeHireOnDate } from '../utils/staffUtils';
 import { cloudStorage, markLocalMutation } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
@@ -133,7 +134,8 @@ export const CalendarScreen: React.FC<any> = ({
       const start = (staff.leave_start_date || staff.leaveStartDate || '').trim();
       const end = (staff.leave_end_date || staff.leaveEndDate || '').trim();
       const isLeavePeriod = (start && end) ? (start <= dateStr && dateStr <= end) : start ? (start <= dateStr) : end ? (dateStr <= end) : true;
-      const isInactive = (status === '長期休暇' && isLeavePeriod) || status === '入職前';
+      const isPreHireHidden = isHiddenBeforeHireOnDate(staff, dateStr);
+      const isInactive = (status === '長期休暇' && isLeavePeriod) || status === '無効' || isPreHireHidden;
       if (isInactive) return;
 
       const resolved = resolveStaffDaySchedule(staff, date, scheduleIndex);
@@ -1309,6 +1311,7 @@ export const CalendarScreen: React.FC<any> = ({
             else if (type === '年休' || type === '有給休暇') label = `(年)`;
             else if (type === '特休') label = `(特)`;
             else if (type === '公休') label = ``;
+            else if (type === '入職前') label = `(入職前)`;
             else label = `(${type.substring(0, 1)})`;
           }
 
@@ -1351,13 +1354,13 @@ export const CalendarScreen: React.FC<any> = ({
             .map(w => getDisplayLabelObj(w));
           // 【要件追加】休日でも、公休以外の「特別な休暇」（有休、特休、振替＋時間休、出張など）を取得しているスタッフを抽出
           offWorkers = info.off
-            .filter(o => o.type !== '公休' && !isCellException(o))
+            .filter(o => o.type !== '公休' && o.type !== '入職前' && !isCellException(o))
             .map(o => getDisplayLabelObj(o));
         } else {
           // 平日の場合：休みスタッフを表示（例外スタッフは除外する）
           const isAfterJune2026 = (d!.getFullYear() > 2026) || (d!.getFullYear() === 2026 && d!.getMonth() >= 5);
           offWorkers = info.off
-            .filter(o => (isAfterJune2026 || o.type !== '公休') && !isCellException(o))
+            .filter(o => o.type !== '入職前' && (isAfterJune2026 || o.type !== '公休') && !isCellException(o))
             .map(o => getDisplayLabelObj(o));
 
           // 平日でもカスタム出勤者（および特別出勤者）を表示
@@ -1829,7 +1832,7 @@ export const CalendarScreen: React.FC<any> = ({
                   const start = (s.leave_start_date || s.leaveStartDate || '').trim();
                   const end = (s.leave_end_date || s.leaveEndDate || '').trim();
                   const isLeavePeriod = (start && end) ? (start <= selDateStr && selDateStr <= end) : start ? (start <= selDateStr) : end ? (selDateStr <= end) : true;
-                  const isLongTerm = (s.status === '長期休暇' && isLeavePeriod) || s.status === '入職前';
+                  const isLongTerm = (s.status === '長期休暇' && isLeavePeriod) || s.status === '無効' || isHiddenBeforeHireOnDate(s, selDateStr);
                   const isNoHoliday = (getDayType(selectedDate) !== 'weekday') && (s.monthlyNoHoliday?.[mStr] ?? s.noHoliday);
                   // [V61.3] 既に手動データが存在していても、何度でも上書き修正できるように除外フィルターを撤廃
                   

@@ -5,7 +5,7 @@ import { ThemeCard } from '../components/ThemeCard';
 import { COLORS, SPACING, BORDER_RADIUS } from '../theme/theme';
 import { Users, Coffee, Briefcase, Building2, MapPin, X, RefreshCw, AlertCircle, ChevronRight, LogOut, Calendar as CalendarIcon } from 'lucide-react-native';
 import { getDayType, getDateStr } from '../utils/dateUtils';
-import { sortStaffByName } from '../utils/staffUtils';
+import { sortStaffByName, isHiddenBeforeHireOnDate } from '../utils/staffUtils';
 import { getCurrentLimit } from '../utils/limitUtils';
 import { forceAppUpdate } from '../utils/appReloader';
 import { checkIsAdmin } from '../utils/authUtils';
@@ -138,13 +138,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return true;
   };
 
+  const isStaffInactive = (s: any, dStr: string = todayStr) => {
+    const data = getStaffData(s);
+    return isStaffOnLeave(data, dStr) || data.status === '無効' || isHiddenBeforeHireOnDate(s, dStr);
+  };
+
   const isExcluded = (s: any) => {
     const data = getStaffData(s);
-    // 訪問リハ、包括、排尿、長期休暇/入職前、そして助手は通常のPT/OT/ST集計から除外（優先して別カウント）
+    // 訪問リハ、包括、排尿、長期休暇/入職前/無効、そして助手は通常のPT/OT/ST集計から除外（優先して別カウント）
     const isVisit = data.role === '訪問リハ' || data.placement === '訪問' || data.placement === '訪問リハ';
     const isHokatsu = data.role === '包括' || data.placement === '包括' || data.job === '包括';
     const isHainyo = data.role === '排尿' || data.role === '排尿支援' || data.placement === '排尿' || data.placement === '排尿支援';
-    const isInactive = isStaffOnLeave(data) || data.status === '入職前';
+    const isInactive = isStaffInactive(s, todayStr);
     const isAssistant = data.job === '助手' || data.role === '助手' || data.placement === '助手';
     return isVisit || isHokatsu || isHainyo || isInactive || isAssistant;
   };
@@ -174,41 +179,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       const data = getStaffData(s);
       const isAssistant = data.job === '助手' || data.role === '助手' || data.placement === '助手';
       const isVisit = data.role === '訪問リハ' || data.placement === '訪問' || data.placement === '訪問リハ';
-      const isInactive = isStaffOnLeave(data) || data.status === '入職前';
+      const isInactive = isStaffInactive(s, todayStr);
       return !isAssistant && !isVisit && !isInactive;
     }).length;
 
     const visit = safeStaff.filter(s => {
       const data = getStaffData(s);
-      return !isStaffOnLeave(data) && data.status !== '入職前' && 
+      return !isStaffInactive(s, todayStr) && 
              (data.role === '訪問リハ' || data.placement === '訪問' || data.placement === '訪問リハ');
     }).length;
 
     const assistant = safeStaff.filter(s => {
       const data = getStaffData(s);
-      return !isStaffOnLeave(data) && data.status !== '入職前' && 
+      return !isStaffInactive(s, todayStr) && 
              (data.job === '助手' || data.role === '助手' || data.placement === '助手');
     }).length;
 
     const inactive = safeStaff.filter(s => {
       const data = getStaffData(s);
-      return isStaffOnLeave(data);
+      return isStaffOnLeave(data, todayStr);
     }).length;
 
     const hokatsuCount = safeStaff.filter(s => {
       const data = getStaffData(s);
-      return !isStaffOnLeave(data) && data.status !== '入職前' && 
+      return !isStaffInactive(s, todayStr) && 
              (data.role === '包括' || data.placement === '包括' || data.job === '包括');
     }).length;
 
     const hainyoCount = safeStaff.filter(s => {
       const data = getStaffData(s);
-      return !isStaffOnLeave(data) && data.status !== '入職前' && 
+      return !isStaffInactive(s, todayStr) && 
              (data.role === '排尿' || data.role === '排尿支援' || data.placement === '排尿' || data.placement === '排尿支援');
     }).length;
     
     return { inactive, assistant, visit, hospital, ptCount, otCount, stCount, hokatsuCount, hainyoCount };
-  }, [safeStaff]);
+  }, [safeStaff, todayStr]);
 
   // 当日分の承認済みシフトを O(1) で引けるマップを事前構築（レンダリング毎の全件配列結合・走査を廃止）
   const todayShiftByStaffName = React.useMemo(() => {
@@ -239,8 +244,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         label,
         count: safeStaff.filter(s => {
           const data = getStaffData(s);
-          const isInactive = isStaffOnLeave(data) || data.status === '入職前';
-          if (isInactive) return false;
+          if (isStaffInactive(s, todayStr)) return false;
           
           const p = data.placement || '';
           const r = data.role || '';
@@ -286,7 +290,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     const hospitalAttending = safeStaff.filter(s => {
       const data = getStaffData(s);
-      const isOut = isStaffOnLeave(data) || data.status === '入職前';
+      const isOut = isStaffInactive(s, todayStr);
       return isWorkingToday(s.name) && 
              (hospitalPlacements.includes(data.placement) || data.placement === '院内' || ['包括', '排尿', '排尿支援'].includes(data.placement)) &&
              data.job !== '助手' &&
@@ -463,17 +467,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </View>
                 <ScrollView style={styles.staffListScroll}>
                   {sortStaffByName(safeStaff.filter(s => {
+                    if (isStaffInactive(s, todayStr)) return false;
                     const data = getStaffData(s);
                     return (data.placement === selectedWardDetails || (selectedWardDetails === '外来' && data.placement === '院内')) && isWorkingToday(s.name);
                   })).map((staff, idx) => (
-                      <View style={{ flex: 1 }}>
+                      <View key={staff.id || staff.name || idx} style={{ flex: 1 }}>
                         <ThemeText variant="body" bold adjustsFontSizeToFit numberOfLines={1}>{staff.name}{staff.placement === '訪問' ? ' (訪問リハ)' : ''}</ThemeText>
                         <ThemeText variant="caption" color={COLORS.textSecondary} adjustsFontSizeToFit numberOfLines={1}>
                           {getStaffData(staff).role} / {getStaffData(staff).job}
                         </ThemeText>
                       </View>
                     ))}
-                  {safeStaff.filter(s => getStaffData(s).placement === selectedWardDetails && isWorkingToday(s.name)).length === 0 && (
+                  {safeStaff.filter(s => !isStaffInactive(s, todayStr) && (getStaffData(s).placement === selectedWardDetails || (selectedWardDetails === '外来' && getStaffData(s).placement === '院内')) && isWorkingToday(s.name)).length === 0 && (
                     <View style={{ padding: 40, alignItems: 'center' }}><ThemeText color={COLORS.textSecondary}>現在、出勤予定の職員はいません</ThemeText></View>
                   )}
                 </ScrollView>
