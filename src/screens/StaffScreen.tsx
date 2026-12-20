@@ -140,6 +140,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     ? `${activeDate.getFullYear()}-${String(activeDate.getMonth() + 1).padStart(2, '0')}`
     : '';
   const activeYear = activeDate ? activeDate.getFullYear() : new Date().getFullYear();
+  const activeMonthNum = activeDate ? activeDate.getMonth() + 1 : new Date().getMonth() + 1;
+  const activeFiscalYear = activeMonthNum >= 4 ? activeYear : activeYear - 1;
 
   // --- [CRITICAL: FORCE RE-FETCH ON FOCUS & DEBUG] ---
   const runDebugFetch = async () => {
@@ -816,9 +818,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     [requests, shifts, debugStaffList]
   );
 
-  // 年間集計（残年休・5日必修）は対象年が変わった時のみ再計算（月移動時は0ms）
+  // 年間集計（残年休・5日必修）は暦年または会計年度が変わった時のみ再計算（同年度内の月移動時は0ms）
   const staffAnnualLeaveMap = useMemo(() => {
     const map = new Map<string, { remLeaveText: string; mStatus: any }>();
+    const leaveReferenceDate = new Date(activeYear, activeFiscalYear === activeYear ? 3 : 0, 1);
     (filteredStaff || []).forEach(staff => {
       if (!staff) return;
       const staffPos = staff.position || staff.role || '';
@@ -836,14 +839,14 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         else if (s3 !== null && !isNaN(parseFloat(s3))) initLeaveDays = parseFloat(s3);
       }
 
-      const remLeaveHours = calculateRemainingLeaveHours(initLeaveDays, allCalendarData, staff, staffPos, activeYear);
+      const remLeaveHours = calculateRemainingLeaveHours(initLeaveDays, allCalendarData, staff, staffPos, leaveReferenceDate);
       const remLeaveText = formatRemainingLeave(remLeaveHours, staffPos);
-      const mStatus = calculateMandatoryLeaveStatus(staff, allCalendarData, activeYear);
+      const mStatus = calculateMandatoryLeaveStatus(staff, allCalendarData, leaveReferenceDate);
 
       map.set(String(staff.id), { remLeaveText, mStatus });
     });
     return map;
-  }, [filteredStaff, allCalendarData, activeYear]);
+  }, [filteredStaff, allCalendarData, activeYear, activeFiscalYear]);
 
   // 月次統計（平日・休出）のみを月変更時に再計算し、年間集計結果と合流
   const staffCardDataMap = useMemo(() => {
@@ -1265,7 +1268,9 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   )}
                 </View>
 
-                <ThemeText variant="label" style={{ marginBottom: 6, marginTop: 14 }}>付与年休数 (日数)</ThemeText>
+                <ThemeText variant="label" style={{ marginBottom: 6, marginTop: 14 }}>
+                  {newTitle.includes('会計年度') ? '4月時点の付与年休数 (日数) (7.5h/日換算)' : '1月時点の付与年休数 (日数) (7.75h/日換算)'}
+                </ThemeText>
                 <TextInput
                   style={styles.input}
                   placeholder="例: 20"
@@ -1361,7 +1366,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                 />
 
                 <ThemeText variant="label" style={{ marginBottom: 6, marginTop: 14 }}>
-                  {regTitle.includes('会計年度') ? '1月時点の付与年休数 (日数) (7.5h/日換算)' : '1月時点の付与年休数 (日数) (7.75h/日換算)'}
+                  {regTitle.includes('会計年度') ? '4月時点の付与年休数 (日数) (7.5h/日換算)' : '1月時点の付与年休数 (日数) (7.75h/日換算)'}
                 </ThemeText>
                 <TextInput
                   style={styles.input}

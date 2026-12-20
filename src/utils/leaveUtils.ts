@@ -1,8 +1,8 @@
 /**
  * 年休計算ユーティリティ
- * 集計対象期間: 対象年の1月1日〜12月31日（暦年）
- * 通常職員: 1日 = 7.75時間
- * 会計年度職員: 1日 = 7.50時間
+ * 集計対象期間:
+ * - 正職員（通常職員）: 1月1日〜12月31日（暦年 / 1日 = 7.75時間）
+ * - 会計年度職員: 4月1日〜翌年3月31日（年度 / 1日 = 7.50時間）
  */
 
 import { getDayType, normalizeDateStr } from './dateUtils';
@@ -175,6 +175,84 @@ const isInvalidLeaveRecord = (r: any): boolean => {
 };
 
 /**
+ * 年休計算における「会計年度職員」判定（4月〜翌3月・7.5h/日換算）
+ */
+export const isFiscalYearLeaveStaff = (staffOrId?: any, position?: string): boolean => {
+  const pos =
+    typeof staffOrId === 'object' && staffOrId
+      ? `${staffOrId?.position || ''} ${staffOrId?.role || ''} ${staffOrId?.status || ''} ${position || ''}`
+      : String(position || '');
+  if (pos.includes('会計年度')) return true;
+  if (typeof staffOrId === 'object' && staffOrId) {
+    if (staffOrId.isAccountingYear === true || staffOrId.is_accounting_year === true) return true;
+  }
+  return false;
+};
+
+export interface LeavePeriodRange {
+  isFiscalYear: boolean;
+  startYear: number;
+  endYear: number;
+  startDateStr: string; // YYYY-MM-DD
+  endDateStr: string;   // YYYY-MM-DD
+  label: string;        // 例: '2026年1月1日〜12月31日' / '2026年4月1日〜2027年3月31日'
+}
+
+/**
+ * 雇用形態（正職員 / 会計年度職員）と基準日または対象年から、
+ * 年休集計期間（開始日〜終了日）を厳密に算出します。
+ * - 正職員: YYYY-01-01 〜 YYYY-12-31
+ * - 会計年度職員:
+ *   - Date 渡し: 4月〜12月なら YYYY-04-01 〜 (YYYY+1)-03-31、1月〜3月なら (YYYY-1)-04-01 〜 YYYY-03-31
+ *   - 数値 targetYear 渡し: targetYear-04-01 〜 (targetYear+1)-03-31
+ */
+export const getLeavePeriodRange = (
+  isFiscalYear: boolean = false,
+  referenceDateOrYear: Date | number = new Date()
+): LeavePeriodRange => {
+  if (!isFiscalYear) {
+    const targetYear =
+      typeof referenceDateOrYear === 'number' && !isNaN(referenceDateOrYear)
+        ? referenceDateOrYear
+        : referenceDateOrYear instanceof Date && !isNaN(referenceDateOrYear.getTime())
+        ? referenceDateOrYear.getFullYear()
+        : new Date().getFullYear();
+
+    return {
+      isFiscalYear: false,
+      startYear: targetYear,
+      endYear: targetYear,
+      startDateStr: `${targetYear}-01-01`,
+      endDateStr: `${targetYear}-12-31`,
+      label: `${targetYear}年1月1日〜12月31日`,
+    };
+  }
+
+  let fiscalStartYear: number;
+  if (typeof referenceDateOrYear === 'number' && !isNaN(referenceDateOrYear)) {
+    fiscalStartYear = referenceDateOrYear;
+  } else {
+    const refDate =
+      referenceDateOrYear instanceof Date && !isNaN(referenceDateOrYear.getTime())
+        ? referenceDateOrYear
+        : new Date();
+    const y = refDate.getFullYear();
+    const m = refDate.getMonth() + 1; // 1..12
+    fiscalStartYear = m >= 4 ? y : y - 1;
+  }
+
+  const endYear = fiscalStartYear + 1;
+  return {
+    isFiscalYear: true,
+    startYear: fiscalStartYear,
+    endYear,
+    startDateStr: `${fiscalStartYear}-04-01`,
+    endDateStr: `${endYear}-03-31`,
+    label: `${fiscalStartYear}年4月1日〜${endYear}年3月31日`,
+  };
+};
+
+/**
  * 指定された日付が対象年（targetYear）の暦年（YYYY-01-01 〜 YYYY-12-31）に
  * 厳密に含まれるか判定します。
  * 翌年1月1日（YYYY+1-01-01）以降および前年12月31日以前のレコードは完全に除外されます。
@@ -193,20 +271,53 @@ export const isDateInCalendarYear = (
 };
 
 /**
- * 該当する申請の日付が対象年（暦年: YYYY-01-01 〜 YYYY-12-31）に含まれるか判定します
- * ※後方互換のため関数名を維持しつつ、全職員共通で暦年（1月1日〜12月31日）に厳密統一
+ * 指定された日付が対象期間（正職員: 1/1〜12/31、会計年度職員: 4/1〜翌3/31）に
+ * 開始日・終了日の両端を含めて厳密に収まるか判定します。
+ * 開始日より前のレコードおよび終了日（12/31 または 翌3/31）より後のレコードは完全に除外されます。
  */
-export const isLeaveDateInFiscalPeriod = (
-  dateStr?: string, 
-  _isFiscalYear: boolean = false, 
+export const isDateInFiscalPeriod = (
+  dateStr?: string,
+  isFiscalYear: boolean = false,
   referenceDateOrYear: Date | number = new Date()
 ): boolean => {
-  const targetYear = typeof referenceDateOrYear === 'number'
-    ? referenceDateOrYear
-    : (referenceDateOrYear instanceof Date && !isNaN(referenceDateOrYear.getTime())
-      ? referenceDateOrYear.getFullYear()
-      : new Date().getFullYear());
-  return isDateInCalendarYear(dateStr, targetYear);
+  if (!dateStr) return false;
+  const normalized = normalizeDateStr(dateStr);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return false;
+
+  const { startDateStr, endDateStr } = getLeavePeriodRange(isFiscalYear, referenceDateOrYear);
+  return normalized >= startDateStr && normalized <= endDateStr;
+};
+
+/**
+ * 後方互換エイリアス（isDateInFiscalPeriod と同一の厳密な開始日・終了日チェックを実行）
+ */
+export const isLeaveDateInFiscalPeriod = isDateInFiscalPeriod;
+
+/**
+ * インデックスから指定の年休集計期間（正職員: 暦年 / 会計年度: 4月〜翌3月）に厳密に含まれるレコード群を抽出します
+ */
+const getRawValidEntriesInLeavePeriod = (
+  requests: any[],
+  isFiscalYear: boolean,
+  referenceDateOrYear: Date | number
+): { rec: any; dateKey: string }[] => {
+  if (!Array.isArray(requests) || requests.length === 0) return [];
+  const { startYear, endYear, startDateStr, endDateStr } = getLeavePeriodRange(isFiscalYear, referenceDateOrYear);
+  const byYear = getCalendarDataIndex(requests).byYearRawValid;
+
+  const result: { rec: any; dateKey: string }[] = [];
+  const years = startYear === endYear ? [startYear] : [startYear, endYear];
+  for (let yIdx = 0; yIdx < years.length; yIdx++) {
+    const bucket = byYear.get(years[yIdx]);
+    if (!bucket || bucket.length === 0) continue;
+    for (let i = 0; i < bucket.length; i++) {
+      const entry = bucket[i];
+      if (entry.dateKey >= startDateStr && entry.dateKey <= endDateStr) {
+        result.push(entry);
+      }
+    }
+  }
+  return result;
 };
 
 /**
@@ -259,19 +370,20 @@ export const isStaffMatchRequest = (staffOrId: any, request: any): boolean => {
 
 /**
  * 承認された申請リストから消化年休時間数を計算します (カレンダー表示と完全一致する日別優先度解決エンジン)
- * 集計対象期間: 対象年（targetYear）の YYYY-01-01 〜 YYYY-12-31（暦年）
+ * 集計対象期間:
+ * - 正職員: YYYY-01-01 〜 YYYY-12-31（暦年）
+ * - 会計年度職員: YYYY-04-01 〜 (YYYY+1)-03-31（年度）
  */
 export const calculateUsedLeaveHours = (
   requests: any[], 
   staffOrId?: any, 
   position?: string,
-  targetYear: number = new Date().getFullYear()
+  targetYearOrDate: number | Date = new Date()
 ): number => {
   if (!Array.isArray(requests) || !staffOrId) return 0;
 
-  const pos = typeof staffOrId === 'object' ? (staffOrId?.position || staffOrId?.role || position) : position;
-  const hoursPerDay = getLeaveHoursPerDay(pos);
-  const isFiscalYear = pos ? pos.includes('会計年度') : false;
+  const isFiscalYear = isFiscalYearLeaveStaff(staffOrId, position);
+  const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
 
   // カレンダー画面と同一の日付別最優先レコード解決 (Day Map)
   const dayMap = new Map<string, any>();
@@ -289,11 +401,11 @@ export const calculateUsedLeaveHours = (
     return typeof t === 'string' ? new Date(t).getTime() : (typeof t === 'number' ? t : 0);
   };
 
-  const yearEntries = getCalendarDataIndex(requests).byYearRawValid.get(targetYear);
-  if (!yearEntries || yearEntries.length === 0) return 0;
+  const periodEntries = getRawValidEntriesInLeavePeriod(requests, isFiscalYear, targetYearOrDate);
+  if (periodEntries.length === 0) return 0;
 
-  for (let idx = 0; idx < yearEntries.length; idx++) {
-    const { rec: r, dateKey } = yearEntries[idx];
+  for (let idx = 0; idx < periodEntries.length; idx++) {
+    const { rec: r, dateKey } = periodEntries[idx];
     if (typeof staffOrId === 'object' && isDateBeforeHire(staffOrId, dateKey)) continue;
     if (!isStaffMatchRequest(staffOrId, r)) continue;
 
@@ -362,19 +474,21 @@ export const calculateUsedLeaveHours = (
 
 /**
  * ユーザーの残り年休時間数を算出します (UUID優先)
- * 集計対象期間: 対象年（targetYear）の YYYY-01-01 〜 YYYY-12-31（暦年）
+ * 集計対象期間:
+ * - 正職員: YYYY-01-01 〜 YYYY-12-31（暦年）
+ * - 会計年度職員: YYYY-04-01 〜 (YYYY+1)-03-31（年度）
  */
 export const calculateRemainingLeaveHours = (
   initialDays: number = 20, 
   requests: any[], 
   staffOrId?: any,
   position?: string,
-  targetYear: number = new Date().getFullYear()
+  targetYearOrDate: number | Date = new Date()
 ): number => {
-  const pos = typeof staffOrId === 'object' ? (staffOrId?.position || staffOrId?.role || position) : position;
-  const hoursPerDay = getLeaveHoursPerDay(pos);
+  const isFiscalYear = isFiscalYearLeaveStaff(staffOrId, position);
+  const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
   const initialTotalHours = (Number(initialDays) || 20) * hoursPerDay;
-  const usedHours = calculateUsedLeaveHours(requests, staffOrId, position, targetYear);
+  const usedHours = calculateUsedLeaveHours(requests, staffOrId, position, targetYearOrDate);
   return initialTotalHours - usedHours;
 };
 
@@ -388,15 +502,16 @@ export interface MandatoryLeaveStatus {
 
 /**
  * 年休5日必修化のカウント＆判定メイン関数（合計時間判定・要年休〇時間表示）
- * 集計対象期間: 対象年（targetYear）の YYYY-01-01 〜 YYYY-12-31（暦年）
+ * 集計対象期間:
+ * - 正職員: YYYY-01-01 〜 YYYY-12-31（暦年）
+ * - 会計年度職員: YYYY-04-01 〜 (YYYY+1)-03-31（年度）
  */
 export const calculateMandatoryLeaveStatus = (
-  staff: { id?: string; name?: string; position?: string; role?: string; email?: string },
+  staff: { id?: string; name?: string; position?: string; role?: string; email?: string; status?: string },
   requests: any[],
-  targetYear: number = new Date().getFullYear()
+  targetYearOrDate: number | Date = new Date()
 ): MandatoryLeaveStatus => {
-  const pos = `${staff.position || ''} ${staff.role || ''}`;
-  const isFiscalYear = pos.includes('会計年度');
+  const isFiscalYear = isFiscalYearLeaveStaff(staff);
   
   // 1日あたり年休換算率: 通常 7.75h, 会計年度 7.5h
   const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
@@ -420,10 +535,10 @@ export const calculateMandatoryLeaveStatus = (
     return typeof t === 'string' ? new Date(t).getTime() : (typeof t === 'number' ? t : 0);
   };
 
-  const yearEntries = Array.isArray(requests) ? getCalendarDataIndex(requests).byYearRawValid.get(targetYear) : undefined;
-  if (yearEntries && yearEntries.length > 0) {
-    for (let idx = 0; idx < yearEntries.length; idx++) {
-      const { rec: r, dateKey } = yearEntries[idx];
+  const periodEntries = getRawValidEntriesInLeavePeriod(requests, isFiscalYear, targetYearOrDate);
+  if (periodEntries.length > 0) {
+    for (let idx = 0; idx < periodEntries.length; idx++) {
+      const { rec: r, dateKey } = periodEntries[idx];
       if (typeof staff === 'object' && isDateBeforeHire(staff, dateKey)) continue;
       if (!isStaffMatchRequest(staff, r)) continue;
 
@@ -525,17 +640,18 @@ export interface AnnualLeaveRateResult {
 
 /**
  * 年休取得率（付与年休に対する消化率 %）および取得日数・付与日数を計算します
- * 集計対象期間: 対象年（targetYear）の YYYY-01-01 〜 YYYY-12-31（暦年）
+ * 集計対象期間:
+ * - 正職員: YYYY-01-01 〜 YYYY-12-31（暦年）
+ * - 会計年度職員: YYYY-04-01 〜 (YYYY+1)-03-31（年度）
  * 集計対象は「年休（1.0日）」と「時間休（実時間/所定時間 換算）」のみに限定
  */
 export const calculateAnnualLeaveRate = (
   staff: { id?: string; name?: string; position?: string; role?: string; email?: string; initial_leave_days?: number; initialLeaveDays?: number } | any,
   requests: any[],
-  targetYear: number = new Date().getFullYear(),
+  targetYearOrDate: number | Date = new Date(),
   customInitialDays?: number
 ): AnnualLeaveRateResult => {
-  const pos = typeof staff === 'object' ? `${staff?.position || ''} ${staff?.role || ''}` : '';
-  const isFiscalYear = pos.includes('会計年度');
+  const isFiscalYear = isFiscalYearLeaveStaff(staff);
   const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
 
   // 付与日数の取得
@@ -581,10 +697,10 @@ export const calculateAnnualLeaveRate = (
     return typeof t === 'string' ? new Date(t).getTime() : (typeof t === 'number' ? t : 0);
   };
 
-  const yearEntries = Array.isArray(requests) ? getCalendarDataIndex(requests).byYearRawValid.get(targetYear) : undefined;
-  if (yearEntries && yearEntries.length > 0) {
-    for (let idx = 0; idx < yearEntries.length; idx++) {
-      const { rec: r, dateKey } = yearEntries[idx];
+  const periodEntries = getRawValidEntriesInLeavePeriod(requests, isFiscalYear, targetYearOrDate);
+  if (periodEntries.length > 0) {
+    for (let idx = 0; idx < periodEntries.length; idx++) {
+      const { rec: r, dateKey } = periodEntries[idx];
       if (typeof staff === 'object' && isDateBeforeHire(staff, dateKey)) continue;
       if (!isStaffMatchRequest(staff, r)) continue;
 

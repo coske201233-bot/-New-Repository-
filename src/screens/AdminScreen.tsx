@@ -46,6 +46,8 @@ import {
   getStaffFloorAllocation,
   formatNonWorkingHours,
   isAccountingYearStaff,
+  isFiscalYearLeaveStaff,
+  getLeavePeriodRange,
   WeeklyFloorSummaryResult
 } from '../utils/leaveUtils';
 
@@ -209,15 +211,19 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
     return [...(Array.isArray(requests) ? requests : []), ...(Array.isArray(shifts) ? shifts : [])];
   }, [requests, shifts]);
 
-  // スタッフごとの年休取得率集計一覧（管理者閲覧専用・対象年のみを依存にして月移動時の不要な再計算をゼロ化）
-  const targetLeaveYear = propYear;
+  // スタッフごとの年休取得率集計一覧（正職員: 1月1日〜12月31日 / 会計年度職員: 4月1日〜翌3月31日）
+  const leaveCalendarYear = propYear;
+  const leaveFiscalStartYear = propMonth + 1 >= 4 ? propYear : propYear - 1;
   const staffLeaveStatsList = React.useMemo(() => {
     if (!Array.isArray(staffList)) return [];
-    const targetYear = targetLeaveYear;
+    const leaveRefDate = new Date(leaveCalendarYear, leaveFiscalStartYear === leaveCalendarYear ? 3 : 0, 1);
 
     return staffList
       .filter(s => {
-        if (!s || s.status === '無効' || isYearEntirelyBeforeHire(s, targetYear)) return false;
+        if (!s || s.status === '無効') return false;
+        const isFiscal = isFiscalYearLeaveStaff(s);
+        const periodRange = getLeavePeriodRange(isFiscal, leaveRefDate);
+        if (isDateBeforeHire(s, periodRange.endDateStr)) return false;
         return true;
       })
       .map(s => {
@@ -239,11 +245,13 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         };
 
         const staffPos = s?.position || s?.role || '';
+        const isFiscal = isFiscalYearLeaveStaff(s, staffPos);
+        const periodRange = getLeavePeriodRange(isFiscal, leaveRefDate);
         const grantDays = getStaffInitDays();
         const hoursPerDay = getLeaveHoursPerDay(staffPos);
         
-        // 対象年（1月1日〜12月31日の暦年）の残年休計算
-        const remLeaveHours = calculateRemainingLeaveHours(grantDays, allCalendarData, s, staffPos, targetYear);
+        // 正職員: 1月1日〜12月31日（暦年）、会計年度職員: 4月1日〜翌3月31日（年度）の残年休計算
+        const remLeaveHours = calculateRemainingLeaveHours(grantDays, allCalendarData, s, staffPos, leaveRefDate);
         const remLeaveDays = Math.round((remLeaveHours / hoursPerDay) * 10) / 10;
         const formattedRemStr = formatRemainingLeave(remLeaveHours, staffPos);
 
@@ -262,8 +270,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
           rateStr = '0.0%';
         }
 
-        // 5日必修化ステータス（対象年の1月1日〜12月31日の暦年）
-        const mStatus = calculateMandatoryLeaveStatus(s, allCalendarData, targetYear);
+        // 5日必修化ステータス（正職員: 暦年 / 会計年度職員: 年度）
+        const mStatus = calculateMandatoryLeaveStatus(s, allCalendarData, leaveRefDate);
 
         // 消化状況に応じたカラーリング (70%以上=#34d399, 40%以上=#38bdf8, 20%以上=#f59e0b, 20%未満=#f87171)
         let statusColor = '#f87171'; // 遅れ/低進捗（ローズ）
@@ -283,6 +291,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
 
         return {
           staff: s,
+          isFiscalYear: isFiscal,
+          periodLabel: periodRange.label,
           grantDays,
           usedDays,
           remLeaveHours,
@@ -295,7 +305,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
           displayText,
         };
       });
-  }, [staffList, allCalendarData, targetLeaveYear]);
+  }, [staffList, allCalendarData, leaveCalendarYear, leaveFiscalStartYear]);
 
   // 🕒 時間フォーマット安全ガード（キャッシュ遅延・未定義対策）
   const safeFormatHours = (hours: number): string => {
@@ -691,7 +701,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
     if (Platform.OS !== 'web') return;
 
     try {
-      const year = (currentDate || new Date()).getFullYear();
+      const year = leaveCalendarYear;
+      const fiscalYear = leaveFiscalStartYear;
       let rowsHtml = '';
       
       const sortedList = [...staffLeaveStatsList].sort((a, b) => {
@@ -709,11 +720,12 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         const formattedUsed = item.usedDays % 1 === 0 ? item.usedDays.toFixed(0) : item.usedDays.toFixed(1);
         const formattedGrant = item.grantDays % 1 === 0 ? item.grantDays.toFixed(0) : item.grantDays.toFixed(1);
         const formattedRem = item.remLeaveDays % 1 === 0 ? item.remLeaveDays.toFixed(0) : item.remLeaveDays.toFixed(1);
+        const empTag = item.isFiscalYear ? '<br/><span style="font-size:9px; color:#d97706;">(会計年度: 4/1〜翌3/31)</span>' : '';
 
         rowsHtml += `
           <tr>
             <td>${index + 1}</td>
-            <td style="text-align: left; padding-left: 8px; font-weight: bold;">${s.name}</td>
+            <td style="text-align: left; padding-left: 8px; font-weight: bold;">${s.name}${empTag}</td>
             <td>${s.jobType || s.profession || '-'}</td>
             <td>${s.placement || s.department || '-'}</td>
             <td style="font-weight: bold;">${formattedGrant}日</td>
@@ -728,7 +740,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
       const html = `
         <html>
           <head>
-            <title>年休取得率・消化状況集計表（${year}年）</title>
+            <title>年休取得率・消化状況集計表（${year}年 / ${fiscalYear}年度）</title>
             <style>
               @page { size: A4 portrait; margin: 10mm; }
               body { font-family: sans-serif; padding: 10px; color: #1e293b; }
@@ -744,7 +756,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
             <div class="header">
               <div>
                 <h1 style="margin:0; font-size:18px;">職員 年休取得率・消化状況集計表</h1>
-                <div style="font-size: 12px; color: #64748b; margin-top: 2px;">集計期間: ${year}年1月1日〜${year}年12月31日（管理者閲覧専用）</div>
+                <div style="font-size: 12px; color: #64748b; margin-top: 2px;">集計期間: 正職員 ${year}年1月1日〜12月31日 ／ 会計年度職員 ${fiscalYear}年4月1日〜${fiscalYear + 1}年3月31日（管理者閲覧専用）</div>
               </div>
               <div style="font-size: 11px;">印刷日: ${new Date().toLocaleDateString('ja-JP')}</div>
             </div>
@@ -2314,10 +2326,10 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
 
               {/* 📊 管理者専用: 全職員の年休取得率一覧（インライン表示） */}
               <View style={{ marginTop: 24 }}>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                     <BarChart2 size={20} color="#34d399" />
-                    <ThemeText bold variant="h2">📊 年休取得率 集計一覧 ({(currentDate || new Date()).getFullYear()}年)</ThemeText>
+                    <ThemeText bold variant="h2">📊 年休取得率 集計一覧 ({leaveCalendarYear}年 / {leaveFiscalStartYear}年度)</ThemeText>
                   </View>
                   <TouchableOpacity 
                     style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(52, 211, 153, 0.15)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 }}
@@ -2327,6 +2339,9 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                     <ChevronRight size={14} color="#34d399" style={{ marginLeft: 2 }} />
                   </TouchableOpacity>
                 </View>
+                <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 10, fontSize: 11 }}>
+                  正職員: {leaveCalendarYear}年1月1日〜12月31日 ／ 会計年度職員: {leaveFiscalStartYear}年4月1日〜{leaveFiscalStartYear + 1}年3月31日
+                </ThemeText>
                 
                 <View style={{ gap: 8 }}>
                   {staffLeaveStatsList.map(item => {
@@ -2345,6 +2360,11 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                                   <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10 }}>{item.staff.placement}</ThemeText>
                                 </View>
                               ) : null}
+                              {item.isFiscalYear && (
+                                <View style={{ backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1, paddingHorizontal: 6, paddingVertical: 1, borderRadius: 4 }}>
+                                  <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 9 }}>会計年度 (4/1〜翌3/31)</ThemeText>
+                                </View>
+                              )}
                             </View>
                             <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginTop: 4, fontSize: 11 }}>
                               {item.displayText}
@@ -2389,7 +2409,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                   <ThemeText variant="h2">職員 年休取得率 集計表</ThemeText>
                 </View>
                 <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginTop: 2 }}>
-                  {(currentDate || new Date()).getFullYear()}年 1月1日〜12月31日（管理者専用・全職員一覧）
+                  正職員: {leaveCalendarYear}年1月1日〜12月31日 ／ 会計年度: {leaveFiscalStartYear}年4月1日〜{leaveFiscalStartYear + 1}年3月31日
                 </ThemeText>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -2437,9 +2457,14 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                   return (
                     <View key={`modal_${item.staff.id || item.staff.email || item.staff.name}`} style={styles.modalStaffRow}>
                       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                           <ThemeText bold style={{ fontSize: 15 }}>{item.staff.name}</ThemeText>
                           <ThemeText variant="caption" color={COLORS.textSecondary}>{item.staff.jobType || item.staff.profession || ''} / {item.staff.placement || ''}</ThemeText>
+                          {item.isFiscalYear && (
+                            <View style={{ backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: 'rgba(245, 158, 11, 0.4)', borderWidth: 1, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4 }}>
+                              <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 9 }}>会計年度 (4/1〜翌3/31)</ThemeText>
+                            </View>
+                          )}
                         </View>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                           <View style={[styles.rateBadge, { backgroundColor: `${item.statusColor}20`, borderColor: item.statusColor }]}>
