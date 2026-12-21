@@ -672,16 +672,70 @@ export interface AutoGrantedLeaveResult {
   baseStartYear: number;
   /** 前年度末の残時間数（自動繰越時のみ算出、基準年は null） */
   prevRemainingHours: number | null;
+  /** 当年度に年別付与日数オーバーライドが適用されているか */
+  isOverrideApplied: boolean;
 }
 
 export interface AutoGrantOptions {
   /** DB/localStorage の初期付与日数を手動上書きしたい場合（プレビュー等） */
   customBaseInitialDays?: number;
+  /** 年別付与日数オーバーライドを手動上書きしたい場合（プレビュー等） */
+  customGrantOverrides?: Record<string, number> | null;
   /** 基準となる開始年を明示指定したい場合（省略時は入職年または DEFAULT_LEAVE_BASE_YEAR） */
   baseStartYear?: number;
   /** 遡り上限世代数（デフォルト: 5） */
   maxDepth?: number;
 }
+
+/**
+ * 年別付与日数オーバーライド（{ "2026": 10, "2027": 15 }）を正規化します。
+ */
+export const normalizeLeaveGrantOverrides = (raw: any): Record<string, number> => {
+  if (!raw) return {};
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const result: Record<string, number> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const cleanKey = String(k).trim();
+    if (!/^\d{4}$/.test(cleanKey)) continue;
+    if (v === '' || v === null || v === undefined) continue;
+    const num = Number(v);
+    if (!isNaN(num) && Number.isFinite(num) && num >= 0) {
+      result[cleanKey] = num;
+    }
+  }
+  return result;
+};
+
+/**
+ * スタッフの年別付与日数オーバーライドを取得します（DB値最優先・未定義時のみ localStorage フォールバック）。
+ */
+export const getStaffLeaveGrantOverrides = (staff: any): Record<string, number> => {
+  if (!staff || typeof staff !== 'object') return {};
+  if (staff.leave_grant_overrides !== undefined) {
+    return normalizeLeaveGrantOverrides(staff.leave_grant_overrides);
+  }
+  if (staff.leaveGrantOverrides !== undefined) {
+    return normalizeLeaveGrantOverrides(staff.leaveGrantOverrides);
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const s1 = staff.id ? localStorage.getItem(`leave_grant_overrides_${staff.id}`) : null;
+      const s2 = staff.email ? localStorage.getItem(`leave_grant_overrides_${staff.email}`) : null;
+      const s3 = staff.name ? localStorage.getItem(`leave_grant_overrides_${staff.name}`) : null;
+      const raw = s1 || s2 || s3;
+      if (raw) return normalizeLeaveGrantOverrides(raw);
+    } catch {}
+  }
+  return {};
+};
 
 /**
  * DB / localStorage からスタッフの基準年付与日数（initial_leave_days）を取得します（未設定時は 20）。
@@ -763,17 +817,29 @@ export const calculateAutoGrantedLeaveDays = (
       : getStaffBaseInitialLeaveDays(staff, ANNUAL_LEAVE_GRANT_DAYS);
   const safeBaseDays = Math.max(0, baseInitialDays);
 
+  const overrides =
+    options?.customGrantOverrides !== undefined
+      ? normalizeLeaveGrantOverrides(options.customGrantOverrides)
+      : getStaffLeaveGrantOverrides(staff);
+
   const baseStartYear = resolveStaffLeaveBaseYear(staff, isFiscalYear, options?.baseStartYear);
 
-  // 基準年（アプリ導入初年度・入職初年度）またはそれ以前：DB/手動設定の初期付与日数を尊重
+  // 基準年（アプリ導入初年度・入職初年度）またはそれ以前：年別オーバーライドがあれば最優先、なければ DB/手動初期値を尊重
   if (targetStartYear <= baseStartYear) {
-    const cappedTotal = Math.min(MAX_ANNUAL_LEAVE_DAYS, safeBaseDays);
-    const annualGrant = safeBaseDays >= ANNUAL_LEAVE_GRANT_DAYS ? ANNUAL_LEAVE_GRANT_DAYS : safeBaseDays;
+    const targetOverride = overrides[String(targetStartYear)];
+    const hasOverride = targetOverride !== undefined;
+    const effectiveBaseDays = hasOverride ? Math.max(0, targetOverride) : safeBaseDays;
+    const cappedTotal = Math.min(MAX_ANNUAL_LEAVE_DAYS, effectiveBaseDays);
+    const annualGrant = hasOverride
+      ? cappedTotal
+      : effectiveBaseDays >= ANNUAL_LEAVE_GRANT_DAYS
+      ? ANNUAL_LEAVE_GRANT_DAYS
+      : effectiveBaseDays;
     const carryOverDays =
-      safeBaseDays > ANNUAL_LEAVE_GRANT_DAYS
+      !hasOverride && effectiveBaseDays > ANNUAL_LEAVE_GRANT_DAYS
         ? Math.round((cappedTotal - ANNUAL_LEAVE_GRANT_DAYS) * 10) / 10
         : 0;
-    const cappedOutDays = Math.max(0, Math.round((safeBaseDays - MAX_ANNUAL_LEAVE_DAYS) * 10) / 10);
+    const cappedOutDays = Math.max(0, Math.round((effectiveBaseDays - MAX_ANNUAL_LEAVE_DAYS) * 10) / 10);
 
     return {
       totalDays: cappedTotal,
@@ -787,37 +853,50 @@ export const calculateAutoGrantedLeaveDays = (
       isAutoRolledOver: false,
       baseStartYear,
       prevRemainingHours: null,
+      isOverrideApplied: hasOverride,
     };
   }
 
-  // 翌年度以降：最大世代数ガード付き反復ループで前年度残（端数切り捨て）＋20日（上限40日）を連鎖算出
+  // 翌年度以降：最大世代数ガード付き反復ループで前年度残（端数切り捨て）＋新規付与（オーバーライド or 20日・上限40日）を連鎖算出
   const maxDepth = Math.max(1, Math.min(10, options?.maxDepth ?? MAX_ROLLOVER_GENERATIONS));
   const loopStartYear = Math.max(baseStartYear, targetStartYear - maxDepth);
 
-  let currentGrantDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, safeBaseDays);
+  const loopStartOverride = overrides[String(loopStartYear)];
+  let currentGrantDays = Math.min(
+    MAX_ANNUAL_LEAVE_DAYS,
+    loopStartOverride !== undefined ? Math.max(0, loopStartOverride) : safeBaseDays
+  );
+  let lastAnnualGrant = ANNUAL_LEAVE_GRANT_DAYS;
   let lastCarryOverDays = 0;
   let lastCappedOutDays = 0;
   let lastPrevRemainingHours: number | null = null;
+  let lastIsOverride = false;
 
   for (let y = loopStartYear; y < targetStartYear; y++) {
+    const nextYear = y + 1;
     // 残年休算出関数と100%同一の経路で前年度残時間数を算出（端数切り捨ての不一致を構造的に排除）
     const prevRemainingHours = calculateRemainingLeaveHours(currentGrantDays, requests, staff, staffPos, y);
     // 浮動小数点誤差（例: 18.999999999999996）のみ吸収して厳密に端数切り捨て
     const rawCarryDays = Math.floor((prevRemainingHours + 1e-9) / hoursPerDay);
     const carryOverDays = Math.max(0, rawCarryDays);
-    const rawTotal = ANNUAL_LEAVE_GRANT_DAYS + carryOverDays;
+    const nextYearOverride = overrides[String(nextYear)];
+    const hasNextOverride = nextYearOverride !== undefined;
+    const annualGrantForNext = hasNextOverride ? Math.max(0, nextYearOverride) : ANNUAL_LEAVE_GRANT_DAYS;
+    const rawTotal = annualGrantForNext + carryOverDays;
     const nextTotalDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, rawTotal);
     const cappedOutDays = Math.max(0, rawTotal - MAX_ANNUAL_LEAVE_DAYS);
 
     currentGrantDays = nextTotalDays;
+    lastAnnualGrant = annualGrantForNext;
     lastCarryOverDays = carryOverDays;
     lastCappedOutDays = cappedOutDays;
     lastPrevRemainingHours = prevRemainingHours;
+    lastIsOverride = hasNextOverride;
   }
 
   return {
     totalDays: currentGrantDays,
-    annualGrant: ANNUAL_LEAVE_GRANT_DAYS,
+    annualGrant: lastAnnualGrant,
     carryOverDays: lastCarryOverDays,
     cappedOutDays: lastCappedOutDays,
     hoursPerDay,
@@ -827,6 +906,7 @@ export const calculateAutoGrantedLeaveDays = (
     isAutoRolledOver: true,
     baseStartYear,
     prevRemainingHours: lastPrevRemainingHours,
+    isOverrideApplied: lastIsOverride,
   };
 };
 
@@ -863,7 +943,14 @@ export const calculateLeaveSummaryForPeriod = (
   const remainingFloorDays = Math.max(0, Math.floor((remainingHours + 1e-9) / autoGrant.hoursPerDay));
   const remainingText = formatRemainingLeave(remainingHours, autoGrant.hoursPerDay);
   const nextCarryOverDays = remainingFloorDays;
-  const nextGrantDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, ANNUAL_LEAVE_GRANT_DAYS + nextCarryOverDays);
+  const overrides =
+    options?.customGrantOverrides !== undefined
+      ? normalizeLeaveGrantOverrides(options.customGrantOverrides)
+      : getStaffLeaveGrantOverrides(staff);
+  const nextYearOverride = overrides[String(autoGrant.periodStartYear + 1)];
+  const nextAnnualGrant =
+    nextYearOverride !== undefined ? Math.max(0, nextYearOverride) : ANNUAL_LEAVE_GRANT_DAYS;
+  const nextGrantDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, nextAnnualGrant + nextCarryOverDays);
 
   return {
     autoGrant,

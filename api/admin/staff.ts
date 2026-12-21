@@ -295,6 +295,10 @@ export default async function handler(req: any, res: any) {
           s.show_before_hire !== undefined && s.show_before_hire !== null
             ? !!(s.show_before_hire === true || s.show_before_hire === 'true')
             : matchingAuth?.user_metadata?.show_before_hire === true;
+        const grantOverrides =
+          s.leave_grant_overrides !== undefined
+            ? s.leave_grant_overrides
+            : matchingAuth?.user_metadata?.leave_grant_overrides ?? null;
 
         return {
           ...s,
@@ -306,6 +310,8 @@ export default async function handler(req: any, res: any) {
           hireDate: hDate,
           show_before_hire: showBefore,
           showBeforeHire: showBefore,
+          leave_grant_overrides: grantOverrides,
+          leaveGrantOverrides: grantOverrides,
           auth_user_id: matchingAuth?.id || s.user_id || null,
           has_auth_account: !!matchingAuth,
           banned: !!matchingAuth?.banned_until,
@@ -349,6 +355,8 @@ export default async function handler(req: any, res: any) {
             hireDate,
             show_before_hire,
             showBeforeHire,
+            leave_grant_overrides,
+            leaveGrantOverrides,
           } = effectivePayload;
 
           if (!name || !email || !password) {
@@ -370,6 +378,12 @@ export default async function handler(req: any, res: any) {
               : showBeforeHire !== undefined
               ? !!showBeforeHire
               : false;
+          const rawCreateOverrides =
+            leave_grant_overrides !== undefined ? leave_grant_overrides : leaveGrantOverrides;
+          const cleanCreateOverrides =
+            rawCreateOverrides && typeof rawCreateOverrides === 'object' && Object.keys(rawCreateOverrides).length > 0
+              ? rawCreateOverrides
+              : null;
           const appRole =
             role && (role.includes('管理者') || role === 'admin')
               ? '管理者,スタッフ'
@@ -389,6 +403,7 @@ export default async function handler(req: any, res: any) {
                 profession: jobType || profession || 'スタッフ',
                 hire_date: cleanHireDate,
                 show_before_hire: finalShowBeforeHire,
+                ...(cleanCreateOverrides !== null ? { leave_grant_overrides: cleanCreateOverrides } : {}),
               },
             });
 
@@ -435,6 +450,9 @@ export default async function handler(req: any, res: any) {
           if (finalShowBeforeHire) {
             baseStaffPayload.show_before_hire = true;
           }
+          if (cleanCreateOverrides !== null) {
+            baseStaffPayload.leave_grant_overrides = cleanCreateOverrides;
+          }
 
           // 1-3. 新規スタッフのローテーション順番 (rotation_order) を自動採番
           // ローテーション対象スタッフの場合は現在の最大値 + 1（末尾）、対象外職種・設定の場合は null
@@ -480,6 +498,9 @@ export default async function handler(req: any, res: any) {
             if (insertErr.message?.includes('show_before_hire') || insertErr.code === '42703') {
               delete fallbackPayload.show_before_hire;
             }
+            if (insertErr.message?.includes('leave_grant_overrides') || insertErr.code === '42703') {
+              delete fallbackPayload.leave_grant_overrides;
+            }
             if (jobType || profession) {
               fallbackPayload.job_type = jobType || profession;
             }
@@ -496,6 +517,7 @@ export default async function handler(req: any, res: any) {
               delete minimalPayload.initial_leave_days;
               delete minimalPayload.hire_date;
               delete minimalPayload.show_before_hire;
+              delete minimalPayload.leave_grant_overrides;
               const { data: minimalInserted, error: minimalErr } = await supabaseAdmin
                 .from('staff')
                 .insert([minimalPayload])
@@ -540,6 +562,10 @@ export default async function handler(req: any, res: any) {
               refreshedNewStaffRaw?.show_before_hire !== undefined
                 ? !!refreshedNewStaffRaw.show_before_hire
                 : finalShowBeforeHire,
+            leave_grant_overrides:
+              refreshedNewStaffRaw?.leave_grant_overrides ?? cleanCreateOverrides,
+            leaveGrantOverrides:
+              refreshedNewStaffRaw?.leave_grant_overrides ?? cleanCreateOverrides,
           };
 
           return res.status(201).json({
@@ -576,6 +602,8 @@ export default async function handler(req: any, res: any) {
             hireDate,
             show_before_hire,
             showBeforeHire,
+            leave_grant_overrides,
+            leaveGrantOverrides,
             rotation_order,
           } = effectivePayload;
 
@@ -599,6 +627,18 @@ export default async function handler(req: any, res: any) {
           const hasShowBeforeHireParam = show_before_hire !== undefined || showBeforeHire !== undefined;
           const finalShowBeforeHire = hasShowBeforeHireParam
             ? !!(show_before_hire !== undefined ? show_before_hire : showBeforeHire)
+            : undefined;
+
+          const hasGrantOverridesParam =
+            leave_grant_overrides !== undefined || leaveGrantOverrides !== undefined;
+          const rawGrantOverridesParam =
+            leave_grant_overrides !== undefined ? leave_grant_overrides : leaveGrantOverrides;
+          const finalGrantOverrides = hasGrantOverridesParam
+            ? rawGrantOverridesParam &&
+              typeof rawGrantOverridesParam === 'object' &&
+              Object.keys(rawGrantOverridesParam).length > 0
+              ? rawGrantOverridesParam
+              : null
             : undefined;
 
           // 既存の staff レコードを取得して user_id / email を確認
@@ -639,6 +679,7 @@ export default async function handler(req: any, res: any) {
               ...(finalLeaveEndDate !== undefined && { leave_end_date: finalLeaveEndDate }),
               ...(finalHireDate !== undefined && { hire_date: finalHireDate }),
               ...(finalShowBeforeHire !== undefined && { show_before_hire: finalShowBeforeHire }),
+              ...(finalGrantOverrides !== undefined && { leave_grant_overrides: finalGrantOverrides }),
             };
 
             const { error: authUpdateError } = await supabaseAdmin.auth.admin.updateUserById(
@@ -666,6 +707,7 @@ export default async function handler(req: any, res: any) {
           if (finalLeaveEndDate !== undefined) staffUpdatePayload.leave_end_date = finalLeaveEndDate;
           if (finalHireDate !== undefined) staffUpdatePayload.hire_date = finalHireDate;
           if (finalShowBeforeHire !== undefined) staffUpdatePayload.show_before_hire = finalShowBeforeHire;
+          if (finalGrantOverrides !== undefined) staffUpdatePayload.leave_grant_overrides = finalGrantOverrides;
           if (no_holiday !== undefined) {
             staffUpdatePayload.no_holiday = !!no_holiday;
           } else if (holidaySetting !== undefined) {
@@ -688,14 +730,16 @@ export default async function handler(req: any, res: any) {
               staffUpdateErr.message?.includes('leave_end_date') ||
               staffUpdateErr.message?.includes('hire_date') ||
               staffUpdateErr.message?.includes('show_before_hire') ||
+              staffUpdateErr.message?.includes('leave_grant_overrides') ||
               staffUpdateErr.code === '42703')
           ) {
-            console.warn('Staff update without optional date/hire columns fallback:', staffUpdateErr.message);
+            console.warn('Staff update without optional date/hire/override columns fallback:', staffUpdateErr.message);
             const fallbackPayload = { ...staffUpdatePayload };
             delete fallbackPayload.leave_start_date;
             delete fallbackPayload.leave_end_date;
             delete fallbackPayload.hire_date;
             delete fallbackPayload.show_before_hire;
+            delete fallbackPayload.leave_grant_overrides;
             const resFallback = await supabaseAdmin
               .from('staff')
               .update(fallbackPayload)
@@ -720,6 +764,9 @@ export default async function handler(req: any, res: any) {
             ...(finalHireDate !== undefined ? { hire_date: finalHireDate, hireDate: finalHireDate } : {}),
             ...(finalShowBeforeHire !== undefined
               ? { show_before_hire: finalShowBeforeHire, showBeforeHire: finalShowBeforeHire }
+              : {}),
+            ...(finalGrantOverrides !== undefined
+              ? { leave_grant_overrides: finalGrantOverrides, leaveGrantOverrides: finalGrantOverrides }
               : {}),
           };
 

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS staff (
   leave_end_date TEXT,
   hire_date TEXT,
   show_before_hire BOOLEAN DEFAULT FALSE,
+  leave_grant_overrides JSONB,
   rotation_order INTEGER,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS staff (
 -- Migration for existing staff table (idempotent)
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS hire_date TEXT;
 ALTER TABLE staff ADD COLUMN IF NOT EXISTS show_before_hire BOOLEAN DEFAULT FALSE;
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS leave_grant_overrides JSONB;
 
 -- Requests table
 CREATE TABLE IF NOT EXISTS requests (

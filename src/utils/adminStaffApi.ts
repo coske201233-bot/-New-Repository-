@@ -19,6 +19,8 @@ export interface CreateStaffParams {
   hireDate?: string | null;
   show_before_hire?: boolean;
   showBeforeHire?: boolean;
+  leave_grant_overrides?: Record<string, number> | null;
+  leaveGrantOverrides?: Record<string, number> | null;
   rotation_order?: number | null;
 }
 
@@ -39,6 +41,8 @@ export interface UpdateStaffParams {
   hireDate?: string | null;
   show_before_hire?: boolean;
   showBeforeHire?: boolean;
+  leave_grant_overrides?: Record<string, number> | null;
+  leaveGrantOverrides?: Record<string, number> | null;
   initial_leave_days?: number;
   no_holiday?: boolean;
   holidaySetting?: boolean;
@@ -267,6 +271,8 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
   else if (fields.hireDate !== undefined) updateObj.hire_date = fields.hireDate;
   if (fields.show_before_hire !== undefined) updateObj.show_before_hire = !!fields.show_before_hire;
   else if (fields.showBeforeHire !== undefined) updateObj.show_before_hire = !!fields.showBeforeHire;
+  if (fields.leave_grant_overrides !== undefined) updateObj.leave_grant_overrides = fields.leave_grant_overrides;
+  else if (fields.leaveGrantOverrides !== undefined) updateObj.leave_grant_overrides = fields.leaveGrantOverrides;
   if (fields.no_holiday !== undefined) updateObj.no_holiday = !!fields.no_holiday;
   else if (fields.holidaySetting !== undefined) updateObj.no_holiday = !!fields.holidaySetting;
   if (fields.initial_leave_days !== undefined) updateObj.initial_leave_days = fields.initial_leave_days;
@@ -287,6 +293,7 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       error.message?.includes('leave_end_date') ||
       error.message?.includes('hire_date') ||
       error.message?.includes('show_before_hire') ||
+      error.message?.includes('leave_grant_overrides') ||
       error.code === '42703'
     ) {
       const fallbackObj = { ...updateObj };
@@ -294,6 +301,7 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       delete fallbackObj.leave_end_date;
       delete fallbackObj.hire_date;
       delete fallbackObj.show_before_hire;
+      delete fallbackObj.leave_grant_overrides;
       const { data: fbData, error: fbError } = await supabase
         .from('staff')
         .update(fallbackObj)

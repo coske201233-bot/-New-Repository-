@@ -47,6 +47,8 @@ export const STAFF_MAP = {
   hire_date: 'hire_date',
   showBeforeHire: 'show_before_hire',
   show_before_hire: 'show_before_hire',
+  leaveGrantOverrides: 'leave_grant_overrides',
+  leave_grant_overrides: 'leave_grant_overrides',
   pin: 'pin', 
   userId: 'user_id', 
   isLocked: 'is_locked', 
@@ -176,6 +178,45 @@ export const cloudStorage = {
           }
         }
 
+        let grantOverrides: Record<string, number> | null =
+          s.leave_grant_overrides !== undefined
+            ? s.leave_grant_overrides
+            : mapped.leave_grant_overrides !== undefined
+            ? mapped.leave_grant_overrides
+            : null;
+        if (typeof grantOverrides === 'string') {
+          try {
+            grantOverrides = JSON.parse(grantOverrides);
+          } catch {
+            grantOverrides = null;
+          }
+        }
+        if (typeof window !== 'undefined') {
+          if (s.leave_grant_overrides !== undefined) {
+            if (grantOverrides && typeof grantOverrides === 'object' && Object.keys(grantOverrides).length > 0) {
+              const serialized = JSON.stringify(grantOverrides);
+              localStorage.setItem(`leave_grant_overrides_${s.id}`, serialized);
+              if (s.email) localStorage.setItem(`leave_grant_overrides_${s.email}`, serialized);
+              if (s.name) localStorage.setItem(`leave_grant_overrides_${s.name}`, serialized);
+            } else {
+              localStorage.removeItem(`leave_grant_overrides_${s.id}`);
+              if (s.email) localStorage.removeItem(`leave_grant_overrides_${s.email}`);
+              if (s.name) localStorage.removeItem(`leave_grant_overrides_${s.name}`);
+            }
+          } else {
+            const lsRaw =
+              localStorage.getItem(`leave_grant_overrides_${s.id}`) ||
+              (s.email ? localStorage.getItem(`leave_grant_overrides_${s.email}`) : null) ||
+              (s.name ? localStorage.getItem(`leave_grant_overrides_${s.name}`) : null);
+            if (lsRaw) {
+              try {
+                const parsed = JSON.parse(lsRaw);
+                if (parsed && typeof parsed === 'object') grantOverrides = parsed;
+              } catch {}
+            }
+          }
+        }
+
         return {
           ...mapped,
           leave_start_date: lStart,
@@ -186,6 +227,8 @@ export const cloudStorage = {
           hireDate: hDate,
           show_before_hire: showBefore,
           showBeforeHire: showBefore,
+          leave_grant_overrides: grantOverrides,
+          leaveGrantOverrides: grantOverrides,
           rotation_order: s.rotation_order ?? mapped.rotation_order ?? mapped.rotationOrder ?? null,
           rotationOrder: s.rotation_order ?? mapped.rotation_order ?? mapped.rotationOrder ?? null,
         };
@@ -211,6 +254,7 @@ export const cloudStorage = {
       'isLocked', 'lockedMonths', 'initialLeaveDays', 'initial_leave_days',
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
       'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
+      'leaveGrantOverrides', 'leave_grant_overrides',
       'rotationOrder', 'rotation_order'
     ];
     const filtered = staff.map(s => {
@@ -224,12 +268,14 @@ export const cloudStorage = {
       error &&
       (error.code === '42703' ||
         error.message?.includes('hire_date') ||
-        error.message?.includes('show_before_hire'))
+        error.message?.includes('show_before_hire') ||
+        error.message?.includes('leave_grant_overrides'))
     ) {
       const fallbackFiltered = filtered.map((row: any) => {
         const copy = { ...row };
         delete copy.hire_date;
         delete copy.show_before_hire;
+        delete copy.leave_grant_overrides;
         return copy;
       });
       const retry = await supabase.from('staff').upsert(fallbackFiltered, { onConflict: 'id' });
@@ -253,6 +299,7 @@ export const cloudStorage = {
       'lockedMonths', 'initialLeaveDays', 'initial_leave_days',
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
       'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
+      'leaveGrantOverrides', 'leave_grant_overrides',
       'rotationOrder', 'rotation_order'
     ];
     const obj: any = {};
@@ -265,11 +312,13 @@ export const cloudStorage = {
         error &&
         (error.code === '42703' ||
           error.message?.includes('hire_date') ||
-          error.message?.includes('show_before_hire'))
+          error.message?.includes('show_before_hire') ||
+          error.message?.includes('leave_grant_overrides'))
       ) {
         const fallbackPayload = { ...mappedPayload };
         delete fallbackPayload.hire_date;
         delete fallbackPayload.show_before_hire;
+        delete fallbackPayload.leave_grant_overrides;
         const retry = await supabase.from('staff').upsert(fallbackPayload, { onConflict: 'id' });
         error = retry.error;
       }

@@ -28,6 +28,8 @@ import {
   calculateAutoGrantedLeaveDays,
   calculateLeaveSummaryForPeriod,
   getStaffBaseInitialLeaveDays,
+  getStaffLeaveGrantOverrides,
+  normalizeLeaveGrantOverrides,
   formatAutoGrantBreakdown,
   AutoGrantedLeaveResult,
 } from '../utils/leaveUtils';
@@ -243,10 +245,44 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             }
           }
 
+          let leaveGrantOverrides: Record<string, number> | null = null;
+          if (item.leave_grant_overrides !== undefined) {
+            const norm = normalizeLeaveGrantOverrides(item.leave_grant_overrides);
+            leaveGrantOverrides = Object.keys(norm).length > 0 ? norm : null;
+          } else if (item.leaveGrantOverrides !== undefined) {
+            const norm = normalizeLeaveGrantOverrides(item.leaveGrantOverrides);
+            leaveGrantOverrides = Object.keys(norm).length > 0 ? norm : null;
+          }
+          if (typeof window !== 'undefined') {
+            if (item.leave_grant_overrides !== undefined) {
+              if (leaveGrantOverrides) {
+                const json = JSON.stringify(leaveGrantOverrides);
+                localStorage.setItem(`leave_grant_overrides_${item.id}`, json);
+                if (item.email) localStorage.setItem(`leave_grant_overrides_${item.email}`, json);
+                if (item.name) localStorage.setItem(`leave_grant_overrides_${item.name}`, json);
+              } else {
+                localStorage.removeItem(`leave_grant_overrides_${item.id}`);
+                if (item.email) localStorage.removeItem(`leave_grant_overrides_${item.email}`);
+                if (item.name) localStorage.removeItem(`leave_grant_overrides_${item.name}`);
+              }
+            } else {
+              const lsOv =
+                localStorage.getItem(`leave_grant_overrides_${item.id}`) ||
+                (item.email ? localStorage.getItem(`leave_grant_overrides_${item.email}`) : null) ||
+                (item.name ? localStorage.getItem(`leave_grant_overrides_${item.name}`) : null);
+              if (lsOv) {
+                const norm = normalizeLeaveGrantOverrides(lsOv);
+                if (Object.keys(norm).length > 0) leaveGrantOverrides = norm;
+              }
+            }
+          }
+
           return {
             ...item,
             initial_leave_days: initDays,
             initialLeaveDays: initDays,
+            leave_grant_overrides: leaveGrantOverrides,
+            leaveGrantOverrides: leaveGrantOverrides,
             leave_start_date: leaveStart,
             leaveStartDate: leaveStart,
             leave_end_date: leaveEnd,
@@ -310,6 +346,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const [activeLeaveDatePicker, setActiveLeaveDatePicker] = useState<'start' | 'end' | 'regHire' | 'newHire' | null>(null);
   const [leavePickerMonth, setLeavePickerMonth] = useState<Date>(new Date());
   const [regInitialLeaveDays, setRegInitialLeaveDays] = useState('20');
+  const [regGrantOverride2026, setRegGrantOverride2026] = useState('');
+  const [regGrantOverride2027, setRegGrantOverride2027] = useState('');
+  const [regGrantOverride2028, setRegGrantOverride2028] = useState('');
+  const [regExtraGrantOverrides, setRegExtraGrantOverrides] = useState<Record<string, number>>({});
   const [editingStaff, setEditingStaff] = useState<any>(null);
   const [regHolidaySetting, setRegHolidaySetting] = useState(false);
   const [showHolidayPicker, setShowHolidayPicker] = useState(false);
@@ -360,6 +400,18 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
 
     const savedVal = getStaffBaseInitialLeaveDays(staffToEdit, 20);
     setRegInitialLeaveDays(String(savedVal));
+
+    const existingOverrides = getStaffLeaveGrantOverrides(staffToEdit);
+    setRegGrantOverride2026(existingOverrides['2026'] !== undefined ? String(existingOverrides['2026']) : '');
+    setRegGrantOverride2027(existingOverrides['2027'] !== undefined ? String(existingOverrides['2027']) : '');
+    setRegGrantOverride2028(existingOverrides['2028'] !== undefined ? String(existingOverrides['2028']) : '');
+    const extraOverrides: Record<string, number> = {};
+    Object.entries(existingOverrides).forEach(([yr, val]) => {
+      if (yr !== '2026' && yr !== '2027' && yr !== '2028') {
+        extraOverrides[yr] = val;
+      }
+    });
+    setRegExtraGrantOverrides(extraOverrides);
 
     let leaveStartVal = staffToEdit.leave_start_date || staffToEdit.leaveStartDate || '';
     let leaveEndVal = staffToEdit.leave_end_date || staffToEdit.leaveEndDate || '';
@@ -528,6 +580,26 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     try {
       const initLeaveDaysNum = parseFloat(regInitialLeaveDays) || 20;
 
+      const mergedGrantOverrides: Record<string, number> = { ...regExtraGrantOverrides };
+      ([
+        ['2026', regGrantOverride2026],
+        ['2027', regGrantOverride2027],
+        ['2028', regGrantOverride2028],
+      ] as [string, string][]).forEach(([yr, rawVal]) => {
+        const trimmed = rawVal.trim();
+        if (trimmed === '') {
+          delete mergedGrantOverrides[yr];
+        } else {
+          const parsed = parseFloat(trimmed);
+          if (!isNaN(parsed) && Number.isFinite(parsed) && parsed >= 0) {
+            mergedGrantOverrides[yr] = parsed;
+          } else {
+            delete mergedGrantOverrides[yr];
+          }
+        }
+      });
+      const finalGrantOverrides = Object.keys(mergedGrantOverrides).length > 0 ? mergedGrantOverrides : null;
+
       const leaveStart = regStatus === '長期休暇' ? (regLeaveStartDate.trim() || null) : null;
       const leaveEnd = regStatus === '長期休暇' ? (regLeaveEndDate.trim() || null) : null;
       const finalHireDate = regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null;
@@ -548,6 +620,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         showBeforeHire: regShowBeforeHire,
         no_holiday: regHolidaySetting,
         initial_leave_days: initLeaveDaysNum,
+        leave_grant_overrides: finalGrantOverrides,
+        leaveGrantOverrides: finalGrantOverrides,
       };
 
       if (editingStaff) {
@@ -593,6 +667,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
               localStorage.removeItem(`hire_date_${k}`);
             }
             localStorage.setItem(`show_before_hire_${k}`, String(regShowBeforeHire));
+            if (finalGrantOverrides) {
+              localStorage.setItem(`leave_grant_overrides_${k}`, JSON.stringify(finalGrantOverrides));
+            } else {
+              localStorage.removeItem(`leave_grant_overrides_${k}`);
+            }
           });
         }
 
@@ -623,6 +702,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             return {
               ...s,
               ...payload,
+              leave_grant_overrides: finalGrantOverrides,
+              leaveGrantOverrides: finalGrantOverrides,
               leave_start_date: leaveStart,
               leaveStartDate: leaveStart,
               leave_end_date: leaveEnd,
@@ -837,24 +918,49 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     return map;
   }, [filteredStaff, allCalendarData, activeYear, activeFiscalYear]);
 
-  // 編集モーダル用: 自動付与（年20日＋前年度繰越・端数切捨／上限40日）のリアルタイムプレビュー（トップレベルHook配置）
+  // 編集モーダル用: 自動付与（年20日＋前年度繰越・端数切捨／上限40日＋年別オーバーライド）のリアルタイムプレビュー（トップレベルHook配置）
   const editingStaffAutoGrantPreview = useMemo(() => {
     if (!editingStaff) return null;
     const leaveReferenceDate = new Date(activeYear, activeFiscalYear === activeYear ? 3 : 0, 1);
     const nextLeaveReferenceDate = new Date(activeYear + 1, activeFiscalYear === activeYear ? 3 : 0, 1);
     const parsedInput = parseFloat(regInitialLeaveDays);
     const customBase = !isNaN(parsedInput) && parsedInput >= 0 ? parsedInput : 20;
+
+    const previewOverrides: Record<string, number> = { ...regExtraGrantOverrides };
+    ([
+      ['2026', regGrantOverride2026],
+      ['2027', regGrantOverride2027],
+      ['2028', regGrantOverride2028],
+    ] as [string, string][]).forEach(([yr, rawVal]) => {
+      const trimmed = rawVal.trim();
+      if (trimmed === '') {
+        delete previewOverrides[yr];
+      } else {
+        const parsed = parseFloat(trimmed);
+        if (!isNaN(parsed) && Number.isFinite(parsed) && parsed >= 0) {
+          previewOverrides[yr] = parsed;
+        } else {
+          delete previewOverrides[yr];
+        }
+      }
+    });
+    const normalizedPreviewOverrides = Object.keys(previewOverrides).length > 0 ? previewOverrides : null;
+
     const previewStaff = {
       ...editingStaff,
       position: regTitle,
       hire_date: regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null,
       hireDate: regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null,
+      leave_grant_overrides: normalizedPreviewOverrides,
+      leaveGrantOverrides: normalizedPreviewOverrides,
     };
     const currentGrant = calculateAutoGrantedLeaveDays(previewStaff, allCalendarData, leaveReferenceDate, {
       customBaseInitialDays: customBase,
+      customGrantOverrides: normalizedPreviewOverrides,
     });
     const nextGrant = calculateAutoGrantedLeaveDays(previewStaff, allCalendarData, nextLeaveReferenceDate, {
       customBaseInitialDays: customBase,
+      customGrantOverrides: normalizedPreviewOverrides,
     });
     return {
       current: currentGrant,
@@ -862,7 +968,19 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
       next: nextGrant,
       nextBreakdown: formatAutoGrantBreakdown(nextGrant),
     };
-  }, [editingStaff, regTitle, regHireDate, regInitialLeaveDays, allCalendarData, activeYear, activeFiscalYear]);
+  }, [
+    editingStaff,
+    regTitle,
+    regHireDate,
+    regInitialLeaveDays,
+    regGrantOverride2026,
+    regGrantOverride2027,
+    regGrantOverride2028,
+    regExtraGrantOverrides,
+    allCalendarData,
+    activeYear,
+    activeFiscalYear,
+  ]);
 
   // 月次統計（平日・休出）のみを月変更時に再計算し、年間集計結果と合流
   const staffCardDataMap = useMemo(() => {
@@ -1424,23 +1542,76 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   onChangeText={setRegInitialLeaveDays}
                   keyboardType="numeric"
                 />
+
+                <View style={{ marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: 'rgba(255,255,255,0.03)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' }}>
+                  <ThemeText variant="caption" color={COLORS.text} bold style={{ fontSize: 11, marginBottom: 6 }}>
+                    📅 {regTitle.includes('会計年度') ? '年度別' : '年別'} 新規付与日数オーバーライド（任意・空欄は自動）
+                  </ThemeText>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginBottom: 4 }}>
+                        2026{regTitle.includes('会計年度') ? '年度' : '年'}
+                      </ThemeText>
+                      <TextInput
+                        style={[styles.input, { paddingVertical: 8, textAlign: 'center' }]}
+                        placeholder="自動"
+                        placeholderTextColor="rgba(255,255,255,0.3)"
+                        value={regGrantOverride2026}
+                        onChangeText={setRegGrantOverride2026}
+                        keyboardType="numeric"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginBottom: 4 }}>
+                        2027{regTitle.includes('会計年度') ? '年度' : '年'}
+                      </ThemeText>
+                      <TextInput
+                        style={[styles.input, { paddingVertical: 8, textAlign: 'center' }]}
+                        placeholder="自動(20)"
+                        placeholderTextColor="rgba(255,255,255,0.3)"
+                        value={regGrantOverride2027}
+                        onChangeText={setRegGrantOverride2027}
+                        keyboardType="numeric"
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginBottom: 4 }}>
+                        2028{regTitle.includes('会計年度') ? '年度' : '年'}
+                      </ThemeText>
+                      <TextInput
+                        style={[styles.input, { paddingVertical: 8, textAlign: 'center' }]}
+                        placeholder="自動(20)"
+                        placeholderTextColor="rgba(255,255,255,0.3)"
+                        value={regGrantOverride2028}
+                        onChangeText={setRegGrantOverride2028}
+                        keyboardType="numeric"
+                      />
+                    </View>
+                  </View>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginTop: 6 }}>
+                    ※ 初年度・2年目の個別付与（例: 2026=10日, 2027=15日）があるスタッフのみ入力してください。空欄の年は自動ルール（基準年は上の初期値、翌年以降は20日＋前年繰越・上限40日）が適用されます。
+                  </ThemeText>
+                </View>
+
                 {editingStaffAutoGrantPreview && (
                   <View style={{ marginTop: 8, padding: 10, borderRadius: 10, backgroundColor: 'rgba(56, 189, 248, 0.08)', borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.22)' }}>
                     <ThemeText variant="caption" color="#38bdf8" bold style={{ fontSize: 11 }}>
-                      ✨ 自動付与・繰越プレビュー（年20日＋前年度繰越・端数切捨／上限40日）
+                      ✨ 自動付与・繰越プレビュー（基本年20日／個別設定対応＋前年度繰越・端数切捨／上限40日）
                     </ThemeText>
                     <ThemeText variant="caption" color="white" style={{ fontSize: 11, marginTop: 4 }}>
                       当期（{editingStaffAutoGrantPreview.current.periodLabel}）：
                       <ThemeText bold color="#34d399"> {editingStaffAutoGrantPreview.current.totalDays}日 </ThemeText>
                       （{editingStaffAutoGrantPreview.currentBreakdown}）
+                      {editingStaffAutoGrantPreview.current.isOverrideApplied ? ' [個別設定]' : ''}
                     </ThemeText>
                     <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 11, marginTop: 2 }}>
                       翌期見込（{editingStaffAutoGrantPreview.next.periodLabel}）：
                       <ThemeText bold color="#38bdf8"> {editingStaffAutoGrantPreview.next.totalDays}日 </ThemeText>
                       （{editingStaffAutoGrantPreview.nextBreakdown}）
+                      {editingStaffAutoGrantPreview.next.isOverrideApplied ? ' [個別設定]' : ''}
                     </ThemeText>
                     <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginTop: 4 }}>
-                      ※ 上の入力欄は基準年（{editingStaffAutoGrantPreview.current.baseStartYear}年{regTitle.includes('会計年度') ? '度' : ''}）の開始付与日数です。翌期以降はDBの手動更新なしで自動計算されます。
+                      ※ 上の入力欄は基準年（{editingStaffAutoGrantPreview.current.baseStartYear}年{regTitle.includes('会計年度') ? '度' : ''}）の開始付与日数です。個別指定がない翌期以降はDBの手動更新なしで自動計算されます。
                     </ThemeText>
                   </View>
                 )}
