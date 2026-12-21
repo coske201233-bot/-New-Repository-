@@ -17,6 +17,10 @@ import {
   isMonthEntirelyBeforeHire,
   getPreHireBadgeLabel,
   formatHireDateSlash,
+  getStaffRotationStartDate,
+  getStaffNextPlacement,
+  formatRotationStartDateSlash,
+  isStaffBaseRotationTarget,
 } from '../utils/staffUtils';
 import { cloudStorage } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
@@ -277,6 +281,43 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             }
           }
 
+          let rotationStartDate: string | null = item.rotation_start_date || item.rotationStartDate || null;
+          if (typeof rotationStartDate === 'string' && rotationStartDate.trim()) {
+            rotationStartDate = rotationStartDate.trim().replace(/\//g, '-').slice(0, 10);
+          } else {
+            rotationStartDate = null;
+          }
+          let nextPlacement: string | null = item.next_placement || item.nextPlacement || null;
+          if (typeof nextPlacement === 'string' && nextPlacement.trim()) {
+            nextPlacement = nextPlacement.trim();
+          } else {
+            nextPlacement = null;
+          }
+          if (typeof window !== 'undefined') {
+            if (rotationStartDate) {
+              localStorage.setItem(`rotation_start_date_${item.id}`, rotationStartDate);
+              if (item.email) localStorage.setItem(`rotation_start_date_${item.email}`, rotationStartDate);
+              if (item.name) localStorage.setItem(`rotation_start_date_${item.name}`, rotationStartDate);
+            } else if (item.rotation_start_date === undefined) {
+              const lsRot =
+                localStorage.getItem(`rotation_start_date_${item.id}`) ||
+                (item.email ? localStorage.getItem(`rotation_start_date_${item.email}`) : null) ||
+                (item.name ? localStorage.getItem(`rotation_start_date_${item.name}`) : null);
+              if (lsRot) rotationStartDate = lsRot;
+            }
+            if (nextPlacement) {
+              localStorage.setItem(`next_placement_${item.id}`, nextPlacement);
+              if (item.email) localStorage.setItem(`next_placement_${item.email}`, nextPlacement);
+              if (item.name) localStorage.setItem(`next_placement_${item.name}`, nextPlacement);
+            } else if (item.next_placement === undefined) {
+              const lsNext =
+                localStorage.getItem(`next_placement_${item.id}`) ||
+                (item.email ? localStorage.getItem(`next_placement_${item.email}`) : null) ||
+                (item.name ? localStorage.getItem(`next_placement_${item.name}`) : null);
+              if (lsNext) nextPlacement = lsNext;
+            }
+          }
+
           return {
             ...item,
             initial_leave_days: initDays,
@@ -291,6 +332,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             hireDate: hireDate,
             show_before_hire: showBeforeHire,
             showBeforeHire: showBeforeHire,
+            rotation_start_date: rotationStartDate,
+            rotationStartDate: rotationStartDate,
+            next_placement: nextPlacement,
+            nextPlacement: nextPlacement,
           };
         });
         setDebugStaffList(mappedData);
@@ -343,7 +388,9 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const [regLeaveEndDate, setRegLeaveEndDate] = useState('');
   const [regHireDate, setRegHireDate] = useState('');
   const [regShowBeforeHire, setRegShowBeforeHire] = useState(false);
-  const [activeLeaveDatePicker, setActiveLeaveDatePicker] = useState<'start' | 'end' | 'regHire' | 'newHire' | null>(null);
+  const [regRotationStartDate, setRegRotationStartDate] = useState('');
+  const [regNextPlacement, setRegNextPlacement] = useState('');
+  const [activeLeaveDatePicker, setActiveLeaveDatePicker] = useState<'start' | 'end' | 'regHire' | 'newHire' | 'regRotationStart' | 'newRotationStart' | null>(null);
   const [leavePickerMonth, setLeavePickerMonth] = useState<Date>(new Date());
   const [regInitialLeaveDays, setRegInitialLeaveDays] = useState('20');
   const [regGrantOverride2026, setRegGrantOverride2026] = useState('');
@@ -372,6 +419,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
   const [newStatus, setNewStatus] = useState('常勤');
   const [newHireDate, setNewHireDate] = useState('');
   const [newShowBeforeHire, setNewShowBeforeHire] = useState(false);
+  const [newRotationStartDate, setNewRotationStartDate] = useState('');
+  const [newNextPlacement, setNewNextPlacement] = useState('');
   const [newInitialLeaveDays, setNewInitialLeaveDays] = useState('20');
   const [newHolidaySetting, setNewHolidaySetting] = useState(false);
   const [showNewHolidayPicker, setShowNewHolidayPicker] = useState(false);
@@ -425,6 +474,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     setRegLeaveEndDate(leaveEndVal);
     setRegHireDate(getStaffHireDate(staffToEdit) || '');
     setRegShowBeforeHire(getStaffShowBeforeHire(staffToEdit));
+    setRegRotationStartDate(getStaffRotationStartDate(staffToEdit) || '');
+    setRegNextPlacement(getStaffNextPlacement(staffToEdit) || '');
     
     // アプリ権限: DBの role カラム（"管理者,スタッフ" 等）を基に判定
     const isUserAdmin = staffToEdit.role?.includes('管理者') || staffToEdit.permissions?.includes('管理者');
@@ -461,6 +512,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     setNewStatus('常勤');
     setNewHireDate('');
     setNewShowBeforeHire(false);
+    setNewRotationStartDate('');
+    setNewNextPlacement('');
     setNewInitialLeaveDays('20');
     setNewHolidaySetting(false);
     setNewStaffStatusMsg('');
@@ -512,6 +565,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
       const cleanEmail = newEmail.trim().toLowerCase();
       const cleanName = newName.trim();
       const cleanHireDate = newHireDate.trim() ? newHireDate.trim().replace(/\//g, '-').slice(0, 10) : null;
+      const cleanRotStartDate = newRotationStartDate.trim()
+        ? newRotationStartDate.trim().replace(/\//g, '-').slice(0, 10)
+        : null;
+      const cleanNextPlacement = newNextPlacement.trim() ? newNextPlacement.trim() : null;
 
       console.log('createStaffApi 呼び出し開始...');
       const result = await createStaffApi({
@@ -531,6 +588,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         hireDate: cleanHireDate,
         show_before_hire: newShowBeforeHire,
         showBeforeHire: newShowBeforeHire,
+        rotation_start_date: cleanRotStartDate,
+        rotationStartDate: cleanRotStartDate,
+        next_placement: cleanNextPlacement,
+        nextPlacement: cleanNextPlacement,
       });
 
       if (typeof window !== 'undefined') {
@@ -543,6 +604,16 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             localStorage.removeItem(`hire_date_${k}`);
           }
           localStorage.setItem(`show_before_hire_${k}`, String(newShowBeforeHire));
+          if (cleanRotStartDate) {
+            localStorage.setItem(`rotation_start_date_${k}`, cleanRotStartDate);
+          } else {
+            localStorage.removeItem(`rotation_start_date_${k}`);
+          }
+          if (cleanNextPlacement) {
+            localStorage.setItem(`next_placement_${k}`, cleanNextPlacement);
+          } else {
+            localStorage.removeItem(`next_placement_${k}`);
+          }
         });
       }
 
@@ -603,6 +674,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
       const leaveStart = regStatus === '長期休暇' ? (regLeaveStartDate.trim() || null) : null;
       const leaveEnd = regStatus === '長期休暇' ? (regLeaveEndDate.trim() || null) : null;
       const finalHireDate = regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null;
+      const finalRotationStartDate = regRotationStartDate.trim()
+        ? regRotationStartDate.trim().replace(/\//g, '-').slice(0, 10)
+        : null;
+      const finalNextPlacement = regNextPlacement.trim() ? regNextPlacement.trim() : null;
 
       const payload = {
         name: regName.trim(),
@@ -618,6 +693,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         hireDate: finalHireDate,
         show_before_hire: regShowBeforeHire,
         showBeforeHire: regShowBeforeHire,
+        rotation_start_date: finalRotationStartDate,
+        rotationStartDate: finalRotationStartDate,
+        next_placement: finalNextPlacement,
+        nextPlacement: finalNextPlacement,
         no_holiday: regHolidaySetting,
         initial_leave_days: initLeaveDaysNum,
         leave_grant_overrides: finalGrantOverrides,
@@ -672,16 +751,30 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             } else {
               localStorage.removeItem(`leave_grant_overrides_${k}`);
             }
+            if (finalRotationStartDate) {
+              localStorage.setItem(`rotation_start_date_${k}`, finalRotationStartDate);
+            } else {
+              localStorage.removeItem(`rotation_start_date_${k}`);
+            }
+            if (finalNextPlacement) {
+              localStorage.setItem(`next_placement_${k}`, finalNextPlacement);
+            } else {
+              localStorage.removeItem(`next_placement_${k}`);
+            }
           });
         }
 
         // サーバーサイド API 呼び出し (Auth & Staff 同期更新)
+        let updatedStaffListFromApi: any[] | null = null;
         try {
-          await updateStaffInfoApi({
+          const apiRes = await updateStaffInfoApi({
             staffId: editingStaff.id,
             userId: editingStaff.user_id,
             ...payload,
           });
+          if (Array.isArray(apiRes?.staffList) && apiRes.staffList.length > 0) {
+            updatedStaffListFromApi = apiRes.staffList;
+          }
         } catch (apiErr: any) {
           console.warn('⚠️ [StaffScreen] updateStaffInfoApi error, attempting directStaffDbUpdate fallback...', apiErr.message);
           try {
@@ -696,8 +789,24 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
           }
         }
 
+        const reindexedOrderMap = new Map<string, number | null>();
+        if (updatedStaffListFromApi) {
+          updatedStaffListFromApi.forEach((row: any) => {
+            if (row?.id) {
+              reindexedOrderMap.set(
+                String(row.id),
+                row.rotation_order !== undefined ? row.rotation_order : null
+              );
+            }
+          });
+        }
+
         setStatusMsg('🎉 変更を保存しました！');
         const applyStaffPatch = (prev: any[]) => (prev || []).map(s => {
+          const syncedOrder =
+            s?.id && reindexedOrderMap.has(String(s.id))
+              ? reindexedOrderMap.get(String(s.id))
+              : undefined;
           if (s.id === editingStaff.id || s.email === finalEmail) {
             return {
               ...s,
@@ -712,6 +821,20 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
               hireDate: finalHireDate,
               show_before_hire: regShowBeforeHire,
               showBeforeHire: regShowBeforeHire,
+              rotation_start_date: finalRotationStartDate,
+              rotationStartDate: finalRotationStartDate,
+              next_placement: finalNextPlacement,
+              nextPlacement: finalNextPlacement,
+              ...(syncedOrder !== undefined
+                ? { rotation_order: syncedOrder, rotationOrder: syncedOrder }
+                : {}),
+            };
+          }
+          if (syncedOrder !== undefined) {
+            return {
+              ...s,
+              rotation_order: syncedOrder,
+              rotationOrder: syncedOrder,
             };
           }
           return s;
@@ -1100,6 +1223,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
             }
             const preHireBadge = getPreHireBadgeLabel(staff, todayStr);
             const isPreHireNow = !!preHireBadge;
+            const rotStartDate = getStaffRotationStartDate(staff);
+            const nextPlacementMemo = getStaffNextPlacement(staff);
+            const showRotTransferBadge =
+              !!rotStartDate && (rotStartDate > todayStr || !isStaffBaseRotationTarget(staff));
             const isMonthPreHire = isMonthEntirelyBeforeHire(
               staff,
               activeDate.getFullYear(),
@@ -1127,6 +1254,13 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                       {preHireBadge && !isInactive && (
                         <View style={[styles.badge, { backgroundColor: 'rgba(168, 85, 247, 0.18)', borderWidth: 1, borderColor: 'rgba(168, 85, 247, 0.45)' }]}>
                           <ThemeText style={[styles.badgeText, { color: '#c084fc' }]}>{preHireBadge}</ThemeText>
+                        </View>
+                      )}
+                      {showRotTransferBadge && rotStartDate && !isInactive && (
+                        <View style={[styles.badge, { backgroundColor: 'rgba(14, 165, 233, 0.16)', borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.45)' }]}>
+                          <ThemeText style={[styles.badgeText, { color: '#38bdf8' }]}>
+                            {`🔄 配置転換予定（${formatRotationStartDateSlash(rotStartDate)}〜${nextPlacementMemo ? `→${nextPlacementMemo}` : 'ローテーション対象'}）`}
+                          </ThemeText>
                         </View>
                       )}
                       {isInactive && (
@@ -1424,6 +1558,65 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                       </View>
                     </View>
                   )}
+                </View>
+
+                {/* 休日ローテーション開始日（配置転換予定日・新規登録） */}
+                <View style={{ marginTop: 12, padding: 12, backgroundColor: 'rgba(14, 165, 233, 0.07)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.25)' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <ThemeText variant="label" style={{ color: '#38bdf8' }}>🔄 休日ローテーション開始日（配置転換予定日 / YYYY-MM-DD）</ThemeText>
+                    {newRotationStartDate ? (
+                      <TouchableOpacity onPress={() => setNewRotationStartDate('')} style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                        <ThemeText variant="caption" color="#f87171" style={{ fontSize: 11 }}>クリア</ThemeText>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 8, fontSize: 11 }}>
+                    任意：訪問リハ等から病棟・外来へ配置転換が決まっている場合に入力します。開始日より前は対象外のまま維持され、開始日以降のシフト自動生成で事前に組み込まれます。
+                  </ThemeText>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={newRotationStartDate}
+                      onChange={(e: any) => setNewRotationStartDate(e.target.value)}
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        color: '#ffffff',
+                        fontSize: 14,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        outline: 'none',
+                        colorScheme: 'dark',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12 }]}
+                      onPress={() => {
+                        const d = newRotationStartDate ? new Date(newRotationStartDate.replace(/-/g, '/')) : new Date();
+                        setLeavePickerMonth(isNaN(d.getTime()) ? new Date() : d);
+                        setActiveLeaveDatePicker('newRotationStart');
+                      }}
+                    >
+                      <ThemeText color={newRotationStartDate ? 'white' : 'rgba(255,255,255,0.3)'}>
+                        {newRotationStartDate || '配置転換予定日を選択（任意）'}
+                      </ThemeText>
+                      <Calendar size={16} color={COLORS.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginTop: 10, marginBottom: 4, fontSize: 11 }}>
+                    異動先所属メモ（任意・例：4F、外来、２F）
+                  </ThemeText>
+                  <TextInput
+                    style={[styles.input, { paddingVertical: 10, fontSize: 14 }]}
+                    placeholder="例: 4F（未入力可）"
+                    placeholderTextColor="rgba(255,255,255,0.3)"
+                    value={newNextPlacement}
+                    onChangeText={setNewNextPlacement}
+                  />
                 </View>
 
                 <ThemeText variant="label" style={{ marginBottom: 6, marginTop: 14 }}>
@@ -1839,6 +2032,65 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   )}
                 </View>
 
+                {/* 休日ローテーション開始日（配置転換予定日・編集） */}
+                <View style={{ marginTop: 12, padding: 12, backgroundColor: 'rgba(14, 165, 233, 0.07)', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.25)' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <ThemeText variant="label" style={{ color: '#38bdf8' }}>🔄 休日ローテーション開始日（配置転換予定日 / YYYY-MM-DD）</ThemeText>
+                    {regRotationStartDate ? (
+                      <TouchableOpacity onPress={() => setRegRotationStartDate('')} style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(239, 68, 68, 0.15)' }}>
+                        <ThemeText variant="caption" color="#f87171" style={{ fontSize: 11 }}>クリア</ThemeText>
+                      </TouchableOpacity>
+                    ) : null}
+                  </View>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginBottom: 8, fontSize: 11 }}>
+                    任意：訪問リハ等のローテーション対象外所属から配置転換が決まっている場合に入力します。開始日より前は対象外のまま維持され、開始日以降のシフト自動生成・ローテーションへ事前に組み込めます。
+                  </ThemeText>
+                  {Platform.OS === 'web' ? (
+                    <input
+                      type="date"
+                      value={regRotationStartDate}
+                      onChange={(e: any) => setRegRotationStartDate(e.target.value)}
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.2)',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        color: '#ffffff',
+                        fontSize: 14,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        outline: 'none',
+                        colorScheme: 'dark',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.input, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12 }]}
+                      onPress={() => {
+                        const d = regRotationStartDate ? new Date(regRotationStartDate.replace(/-/g, '/')) : new Date();
+                        setLeavePickerMonth(isNaN(d.getTime()) ? new Date() : d);
+                        setActiveLeaveDatePicker('regRotationStart');
+                      }}
+                    >
+                      <ThemeText color={regRotationStartDate ? 'white' : 'rgba(255,255,255,0.3)'}>
+                        {regRotationStartDate || '配置転換予定日を選択（任意）'}
+                      </ThemeText>
+                      <Calendar size={16} color={COLORS.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ marginTop: 10, marginBottom: 4, fontSize: 11 }}>
+                    異動先所属メモ（任意・例：4F、外来、２F）
+                  </ThemeText>
+                  <TextInput
+                    style={[styles.input, { paddingVertical: 10, fontSize: 14 }]}
+                    placeholder="例: 4F（未入力可）"
+                    placeholderTextColor="rgba(255,255,255,0.3)"
+                    value={regNextPlacement}
+                    onChangeText={setRegNextPlacement}
+                  />
+                </View>
+
                 <ThemeText variant="label" style={{ marginBottom: 8, marginTop: 14 }}>休日設定 (自動割当条件)</ThemeText>
                 <TouchableOpacity 
                   style={styles.selectRowBtn}
@@ -2032,6 +2284,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   ? '休暇開始日を選択'
                   : activeLeaveDatePicker === 'end'
                   ? '休暇終了日を選択'
+                  : activeLeaveDatePicker === 'regRotationStart' || activeLeaveDatePicker === 'newRotationStart'
+                  ? '配置転換予定日を選択'
                   : '入職日を選択'}
               </ThemeText>
               <TouchableOpacity onPress={() => setActiveLeaveDatePicker(null)}>
@@ -2080,7 +2334,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                     ? regLeaveEndDate === d.dateStr
                     : activeLeaveDatePicker === 'regHire'
                     ? regHireDate === d.dateStr
-                    : newHireDate === d.dateStr;
+                    : activeLeaveDatePicker === 'newHire'
+                    ? newHireDate === d.dateStr
+                    : activeLeaveDatePicker === 'regRotationStart'
+                    ? regRotationStartDate === d.dateStr
+                    : newRotationStartDate === d.dateStr;
                 return (
                   <TouchableOpacity
                     key={d.dateStr}
@@ -2101,6 +2359,10 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                         setRegHireDate(d.dateStr);
                       } else if (activeLeaveDatePicker === 'newHire') {
                         setNewHireDate(d.dateStr);
+                      } else if (activeLeaveDatePicker === 'regRotationStart') {
+                        setRegRotationStartDate(d.dateStr);
+                      } else if (activeLeaveDatePicker === 'newRotationStart') {
+                        setNewRotationStartDate(d.dateStr);
                       }
                       setActiveLeaveDatePicker(null);
                     }}
@@ -2125,6 +2387,8 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   else if (activeLeaveDatePicker === 'end') setRegLeaveEndDate('');
                   else if (activeLeaveDatePicker === 'regHire') setRegHireDate('');
                   else if (activeLeaveDatePicker === 'newHire') setNewHireDate('');
+                  else if (activeLeaveDatePicker === 'regRotationStart') setRegRotationStartDate('');
+                  else if (activeLeaveDatePicker === 'newRotationStart') setNewRotationStartDate('');
                   setActiveLeaveDatePicker(null);
                 }}
               >

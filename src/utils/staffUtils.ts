@@ -182,3 +182,213 @@ export const getPreHireBadgeLabel = (staff: any, refDateStr?: string | Date | nu
   }
   return '🌱 入職前';
 };
+
+/**
+ * 休日ローテーション開始日（配置転換予定日）を YYYY-MM-DD 形式に正規化します（未設定・不正値は null）
+ */
+export const normalizeRotationStartDate = (raw?: any): string | null => {
+  if (!raw) return null;
+  const norm = normalizeDateStr(raw);
+  if (!norm || !/^\d{4}-\d{2}-\d{2}$/.test(norm)) return null;
+  return norm;
+};
+
+/**
+ * スタッフの休日ローテーション開始日（配置転換予定日: YYYY-MM-DD）を取得します（未設定の場合は null）
+ * DB未作成カラム時の localStorage フォールバックにも対応します。
+ */
+export const getStaffRotationStartDate = (staff: any): string | null => {
+  if (!staff) return null;
+  const direct = normalizeRotationStartDate(staff.rotation_start_date ?? staff.rotationStartDate);
+  if (direct) return direct;
+  // 明示的に null がセットされている場合（かつDBカラムが存在する場合）は localStorage を読まない
+  if (staff.rotation_start_date === null && staff.rotationStartDate === null) return null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const candidates = [
+        staff.id ? localStorage.getItem(`rotation_start_date_${staff.id}`) : null,
+        staff.email ? localStorage.getItem(`rotation_start_date_${staff.email}`) : null,
+        staff.name ? localStorage.getItem(`rotation_start_date_${staff.name}`) : null,
+      ];
+      for (const c of candidates) {
+        const norm = normalizeRotationStartDate(c);
+        if (norm) return norm;
+      }
+    } catch {}
+  }
+  return null;
+};
+
+/**
+ * スタッフの異動先所属メモ（next_placement）を取得します（未設定の場合は null）
+ */
+export const getStaffNextPlacement = (staff: any): string | null => {
+  if (!staff) return null;
+  const raw = staff.next_placement ?? staff.nextPlacement;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (staff.next_placement === null && staff.nextPlacement === null) return null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const candidates = [
+        staff.id ? localStorage.getItem(`next_placement_${staff.id}`) : null,
+        staff.email ? localStorage.getItem(`next_placement_${staff.email}`) : null,
+        staff.name ? localStorage.getItem(`next_placement_${staff.name}`) : null,
+      ];
+      for (const c of candidates) {
+        if (typeof c === 'string' && c.trim()) return c.trim();
+      }
+    } catch {}
+  }
+  return null;
+};
+
+/**
+ * 休日ローテーション開始日を YYYY/MM/DD 表記にフォーマットします
+ */
+export const formatRotationStartDateSlash = (dateStr?: string | null): string => {
+  const norm = normalizeRotationStartDate(dateStr);
+  if (!norm) return '';
+  return norm.replace(/-/g, '/');
+};
+
+/**
+ * 無効・土日祝休み設定・事務・助手など、配置転換予定日に関わらずローテーション対象外となる条件かを判定します
+ */
+const isStaffPermanentlyExcludedFromRotation = (s: any): boolean => {
+  if (!s) return true;
+  const status = String(s.status || '').trim();
+  if (status === '無効') return true;
+
+  const noHoliday =
+    s.no_holiday === true ||
+    s.no_holiday === 'true' ||
+    s.noHoliday === true ||
+    s.holidaySetting === true;
+  if (noHoliday) return true;
+
+  const placement = String(s.placement || '').trim();
+  const profession = String(s.profession || s.jobType || s.job_type || '').trim();
+  const role = String(s.role || s.position || '').trim();
+
+  if (placement.includes('事務') || placement.includes('助手')) return true;
+  if (profession.includes('助手') || profession.includes('事務')) return true;
+  if (role.includes('助手')) return true;
+
+  return false;
+};
+
+/**
+ * 現在の所属（placement）等のみに基づく従来のローテーション対象判定（rotation_start_date を考慮しない）
+ */
+export const isStaffBaseRotationTarget = (s: any): boolean => {
+  if (isStaffPermanentlyExcludedFromRotation(s)) return false;
+  const placement = String(s.placement || '').trim();
+  if (placement.includes('訪問リハ')) return false;
+  return true;
+};
+
+/**
+ * スタッフが休日出勤ローテーション枠（rotation_order の連番管理）の対象かどうかを判定します。
+ * - 従来の対象スタッフは true
+ * - 訪問リハ所属でも rotation_start_date（配置転換予定日）が設定されている場合は、
+ *   事前に rotation_order の枠を保持できるよう true を返します。
+ * - 無効・土日祝休み・事務・助手は常に false。
+ */
+export const isStaffRotationTarget = (s: any): boolean => {
+  if (isStaffPermanentlyExcludedFromRotation(s)) return false;
+  const placement = String(s.placement || '').trim();
+  if (placement.includes('訪問リハ')) {
+    return !!getStaffRotationStartDate(s);
+  }
+  return true;
+};
+
+/**
+ * 指定日（targetDateStr: YYYY-MM-DD）時点でスタッフが休日ローテーション対象かどうかを判定します。
+ * - rotation_start_date が設定されている場合：
+ *   - targetDateStr < rotation_start_date: 現在の所属通り（訪問リハなら対象外）
+ *   - targetDateStr >= rotation_start_date: 所属が訪問リハであってもローテーション対象（true）
+ * - rotation_start_date が未設定の場合：従来通り現在の所属に基づく判定を維持
+ */
+export const isStaffRotationTargetOnDate = (
+  staff: any,
+  targetDateStr?: string | Date | null
+): boolean => {
+  if (isStaffPermanentlyExcludedFromRotation(staff)) return false;
+
+  const rotationStartDate = getStaffRotationStartDate(staff);
+  if (!rotationStartDate) {
+    return isStaffBaseRotationTarget(staff);
+  }
+
+  const targetNorm = targetDateStr ? normalizeDateStr(targetDateStr) : getDateStr(new Date());
+  if (!targetNorm || !/^\d{4}-\d{2}-\d{2}$/.test(targetNorm)) {
+    return isStaffBaseRotationTarget(staff);
+  }
+
+  if (targetNorm >= rotationStartDate) {
+    return true;
+  }
+
+  return isStaffBaseRotationTarget(staff);
+};
+
+/**
+ * 対象月（year, month: 1〜12）において、休日ローテーション対象となる日が1日でもあるか判定します。
+ * - 月末時点で isStaffRotationTargetOnDate が true であれば対象月として扱います。
+ * - 例: 訪問リハ所属で rotation_start_date = '2027-04-01' の場合、
+ *   2027年3月は false（スキップ）、2027年4月以降は true（ローテーション対象）となります。
+ */
+export const isStaffRotationTargetForMonth = (
+  staff: any,
+  year: number,
+  month: number
+): boolean => {
+  if (isStaffPermanentlyExcludedFromRotation(staff)) return false;
+  const lastDay = new Date(year, month, 0).getDate();
+  const monthEndStr = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  return isStaffRotationTargetOnDate(staff, monthEndStr);
+};
+
+/**
+ * 対象月（year, month: 1〜12）の途中（2日〜末日）から配置転換でローテーション対象になるかを判定します。
+ */
+export const isMidMonthRotationStart = (
+  staff: any,
+  year: number,
+  month: number
+): boolean => {
+  if (!staff || isStaffBaseRotationTarget(staff)) return false;
+  const startDate = getStaffRotationStartDate(staff);
+  if (!startDate) return false;
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}`;
+  if (!startDate.startsWith(monthPrefix)) return false;
+  const day = parseInt(startDate.slice(8, 10), 10);
+  return !isNaN(day) && day > 1;
+};
+
+/**
+ * ローテーション対象外となる理由ラベルを取得（対象枠に含まれる場合は null）
+ */
+export const getStaffRotationExclusionReason = (s: any): string | null => {
+  if (!s) return 'データなし';
+  const status = String(s.status || '').trim();
+  if (status === '無効') return '無効（退職・停止）';
+
+  const placement = String(s.placement || '').trim();
+  const profession = String(s.profession || s.jobType || s.job_type || '').trim();
+  const role = String(s.role || s.position || '').trim();
+
+  if (placement.includes('訪問リハ') && !getStaffRotationStartDate(s)) return '訪問リハ（専従・対象外）';
+  if (profession.includes('助手') || placement.includes('助手') || role.includes('助手')) return '助手（対象外）';
+  if (placement.includes('事務') || profession.includes('事務')) return '事務（対象外）';
+
+  const noHoliday =
+    s.no_holiday === true ||
+    s.no_holiday === 'true' ||
+    s.noHoliday === true ||
+    s.holidaySetting === true;
+  if (noHoliday) return '土日祝休み設定';
+
+  return null;
+};

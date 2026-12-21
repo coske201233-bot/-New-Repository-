@@ -1,6 +1,11 @@
 import { supabase } from './supabase';
 import { getDateStr, getDayType, normalizeName } from './dateUtils';
-import { getStaffHireDate, isMonthEntirelyBeforeHire } from './staffUtils';
+import {
+  getStaffHireDate,
+  isMonthEntirelyBeforeHire,
+  isStaffRotationTargetOnDate,
+  isStaffRotationTargetForMonth,
+} from './staffUtils';
 
 /**
  * 休日ローテーション順序 (18名)
@@ -26,6 +31,7 @@ interface StaffTracker {
   isWeekendOff: boolean;
   forcedOffDates: Set<string>;
   hireDate: string | null;
+  staffRef: any;
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -197,7 +203,8 @@ export const generateMonthlyShifts = async (
       if (status === '無効') return false;
       if (isMonthEntirelyBeforeHire(staff, year, month)) return false;
       if (status.includes('長期休暇') && isLeavePeriod) return false;
-      if (placement.includes('訪問リハ') || placement.includes('事務') || profession.includes('事務')) return false;
+      if (placement.includes('訪問リハ') && !isStaffRotationTargetForMonth(staff, year, month)) return false;
+      if (placement.includes('事務') || profession.includes('事務')) return false;
       if (profession.includes('助手')) return false;
       if (placement.includes('助手')) return false;
       if (role.includes('助手')) return false;
@@ -354,6 +361,20 @@ export const generateMonthlyShifts = async (
       return !!tracker.hireDate && dateStr < tracker.hireDate;
     };
 
+    /**
+     * 訪問リハ所属かつ配置転換予定日（rotation_start_date）より前の日付かどうかを判定
+     * （月途中からの配置転換時に、開始日前の訪問リハ期間へ誤って病棟シフトを割り当てないためのガード）
+     */
+    const isBeforeRotationTransferOnDate = (tracker: StaffTracker, dateStr: string): boolean => {
+      const placement = String(tracker.staffRef?.placement || '').trim();
+      if (!placement.includes('訪問リハ')) return false;
+      return !isStaffRotationTargetOnDate(tracker.staffRef, dateStr);
+    };
+
+    const isUnavailableOnDate = (tracker: StaffTracker, dateStr: string): boolean => {
+      return isBeforeHireOnDate(tracker, dateStr) || isBeforeRotationTransferOnDate(tracker, dateStr);
+    };
+
     eligibleForFilter.forEach(staff => {
       const isWeekendOff = !!(staff.no_holiday === true || staff.no_holiday === 'true' || staff.noHoliday === true);
       const hireDate = getStaffHireDate(staff);
@@ -366,12 +387,13 @@ export const generateMonthlyShifts = async (
         isWeekendOff,
         forcedOffDates: new Set<string>(),
         hireDate,
+        staffRef: staff,
       };
       (manualShifts || []).forEach((ms: any) => {
         const msId = String(ms.staff_id || ms.staffId || ms.user_id || ms.userId || extractUuid(ms.id) || '').trim();
         if (msId && msId === staff.id) {
           const dKey = ms.date.substring(0, 10);
-          if (isBeforeHireOnDate(tracker, dKey)) return;
+          if (isUnavailableOnDate(tracker, dKey)) return;
           if (isWorkShiftType(ms.type) || isHalfDayWorkLeaveType(ms.type)) {
             tracker.workedDates.add(dKey);
             tracker.totalWorkCount++;
@@ -389,7 +411,7 @@ export const generateMonthlyShifts = async (
         const pEnd = (staff.leave_end_date || staff.leaveEndDate || '').slice(0, 10).trim();
         for (let dt = new Date(prevStreakStart.getTime()); dt <= prevStreakEnd; dt.setDate(dt.getDate() + 1)) {
           const dStr = getDateStr(dt);
-          if (isBeforeHireOnDate(tracker, dStr)) continue;
+          if (isUnavailableOnDate(tracker, dStr)) continue;
           const isStaffLeaveOnDay = (staff.status || '').includes('長期休暇') && (
             (pStart && pEnd) ? (pStart <= dStr && dStr <= pEnd) : pStart ? (pStart <= dStr) : pEnd ? (dStr <= pEnd) : true
           );
@@ -483,7 +505,7 @@ export const generateMonthlyShifts = async (
           const dStr = getDateStr(d);
           if (
             weekdays.includes(dStr) &&
-            !isBeforeHireOnDate(tracker, dStr) &&
+            !isUnavailableOnDate(tracker, dStr) &&
             !tracker.workedDates.has(dStr) &&
             !tracker.forcedOffDates.has(dStr) &&
             !hasLeave(tracker, dStr) &&
@@ -503,7 +525,7 @@ export const generateMonthlyShifts = async (
       if (candidates.length === 0) {
         candidates = weekdays.filter(
           dStr =>
-            !isBeforeHireOnDate(tracker, dStr) &&
+            !isUnavailableOnDate(tracker, dStr) &&
             !tracker.workedDates.has(dStr) &&
             !tracker.forcedOffDates.has(dStr) &&
             !hasLeave(tracker, dStr) &&
@@ -520,7 +542,7 @@ export const generateMonthlyShifts = async (
       const evaluateCandidate = (candDate: string) => {
         const simWorked = new Set<string>(tracker.workedDates);
         for (const wDate of weekdays) {
-          if (isBeforeHireOnDate(tracker, wDate)) continue;
+          if (isUnavailableOnDate(tracker, wDate)) continue;
           if (wDate === candDate) continue;
           if (tracker.forcedOffDates.has(wDate)) continue;
           if (hasLeave(tracker, wDate)) continue;
@@ -565,7 +587,7 @@ export const generateMonthlyShifts = async (
     if (!holidayDates || holidayDates.length === 0) {
       console.error('CRITICAL ERROR: holidayDates is empty!');
     } else {
-      // ローテーション参加者のみの純粋なリストを構築（土日祝休みのスタッフは除外）
+      // ローテーション参加者のみの純粋なリストを構築（土日祝休みのスタッフは除外、配置転換予定日による当月対象者を反映）
       const sortedStaffList = eligibleForFilter
         .filter(
           s =>
@@ -574,7 +596,8 @@ export const generateMonthlyShifts = async (
             s.rotation_order !== '' &&
             s.no_holiday !== true &&
             s.no_holiday !== 'true' &&
-            s.noHoliday !== true
+            s.noHoliday !== true &&
+            isStaffRotationTargetForMonth(s, year, month)
         )
         .sort((a, b) => {
           const orderA = parseInt(String(a.rotation_order), 10) || 999;
@@ -659,11 +682,18 @@ export const generateMonthlyShifts = async (
         let assignedCountForDay = 0;
         let loopFailsafe = 0;
 
-        while (assignedCountForDay < cap && loopFailsafe < sortedStaffList.length * 2) {
+        while (assignedCountForDay < cap && sortedStaffList.length > 0 && loopFailsafe < sortedStaffList.length * 2) {
           const person = sortedStaffList[currentStaffIndex % sortedStaffList.length];
           const tracker = trackers.get(person.id)!;
 
-          if (!isBeforeHireOnDate(tracker, dateStr) && !tracker.workedDates.has(dateStr) && !tracker.forcedOffDates.has(dateStr) && !hasLeave(tracker, dateStr) && !hasManualShift(tracker.id, dateStr)) {
+          if (
+            !isBeforeHireOnDate(tracker, dateStr) &&
+            isStaffRotationTargetOnDate(person, dateStr) &&
+            !tracker.workedDates.has(dateStr) &&
+            !tracker.forcedOffDates.has(dateStr) &&
+            !hasLeave(tracker, dateStr) &&
+            !hasManualShift(tracker.id, dateStr)
+          ) {
             generatedShifts.push({
               id: generateValidUuid(),
               staff_name: tracker.name,
@@ -712,7 +742,7 @@ export const generateMonthlyShifts = async (
       let assignedCount = 0;
       const staffArray = Array.from(trackers.values());
       for (const t of staffArray) {
-        if (isBeforeHireOnDate(t, dateStr)) continue;
+        if (isUnavailableOnDate(t, dateStr)) continue;
         if (t.workedDates.has(dateStr)) continue;
         if (hasLeave(t, dateStr)) continue;
         if (t.forcedOffDates.has(dateStr)) continue;
@@ -760,7 +790,7 @@ export const generateMonthlyShifts = async (
           const candidateOrder = [midIdx, midIdx + 1, midIdx - 1, midIdx + 2, midIdx - 2, 0, violatedStreak.length - 1];
           for (const idx of candidateOrder) {
             const d = violatedStreak[idx];
-            if (d && weekdayDates.includes(d) && !isBeforeHireOnDate(tracker, d) && !hasManualShift(tracker.id, d)) {
+            if (d && weekdayDates.includes(d) && !isUnavailableOnDate(tracker, d) && !hasManualShift(tracker.id, d)) {
               targetDate = d;
               break;
             }

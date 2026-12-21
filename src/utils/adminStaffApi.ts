@@ -1,4 +1,17 @@
 import { supabase } from './supabase';
+import {
+  isStaffRotationTarget,
+  isStaffRotationTargetOnDate,
+  isStaffRotationTargetForMonth,
+  getStaffRotationExclusionReason,
+} from './staffUtils';
+
+export {
+  isStaffRotationTarget,
+  isStaffRotationTargetOnDate,
+  isStaffRotationTargetForMonth,
+  getStaffRotationExclusionReason,
+};
 
 export interface CreateStaffParams {
   name: string;
@@ -21,6 +34,10 @@ export interface CreateStaffParams {
   showBeforeHire?: boolean;
   leave_grant_overrides?: Record<string, number> | null;
   leaveGrantOverrides?: Record<string, number> | null;
+  rotation_start_date?: string | null;
+  rotationStartDate?: string | null;
+  next_placement?: string | null;
+  nextPlacement?: string | null;
   rotation_order?: number | null;
 }
 
@@ -43,62 +60,14 @@ export interface UpdateStaffParams {
   showBeforeHire?: boolean;
   leave_grant_overrides?: Record<string, number> | null;
   leaveGrantOverrides?: Record<string, number> | null;
+  rotation_start_date?: string | null;
+  rotationStartDate?: string | null;
+  next_placement?: string | null;
+  nextPlacement?: string | null;
   initial_leave_days?: number;
   no_holiday?: boolean;
   holidaySetting?: boolean;
   rotation_order?: number | null;
-}
-
-/**
- * スタッフが休日出勤ローテーション対象かどうかを判定
- */
-export function isStaffRotationTarget(s: any): boolean {
-  if (!s) return false;
-  const status = String(s.status || '').trim();
-  if (status === '無効') return false;
-
-  const noHoliday =
-    s.no_holiday === true ||
-    s.no_holiday === 'true' ||
-    s.noHoliday === true ||
-    s.holidaySetting === true;
-  if (noHoliday) return false;
-
-  const placement = String(s.placement || '').trim();
-  const profession = String(s.profession || s.jobType || s.job_type || '').trim();
-  const role = String(s.role || s.position || '').trim();
-
-  if (placement.includes('訪問リハ') || placement.includes('事務') || placement.includes('助手')) return false;
-  if (profession.includes('助手') || profession.includes('事務')) return false;
-  if (role.includes('助手')) return false;
-
-  return true;
-}
-
-/**
- * ローテーション対象外となる理由ラベルを取得（対象内の場合は null）
- */
-export function getStaffRotationExclusionReason(s: any): string | null {
-  if (!s) return 'データなし';
-  const status = String(s.status || '').trim();
-  if (status === '無効') return '無効（退職・停止）';
-
-  const placement = String(s.placement || '').trim();
-  const profession = String(s.profession || s.jobType || s.job_type || '').trim();
-  const role = String(s.role || s.position || '').trim();
-
-  if (placement.includes('訪問リハ')) return '訪問リハ（専従・対象外）';
-  if (profession.includes('助手') || placement.includes('助手') || role.includes('助手')) return '助手（対象外）';
-  if (placement.includes('事務') || profession.includes('事務')) return '事務（対象外）';
-
-  const noHoliday =
-    s.no_holiday === true ||
-    s.no_holiday === 'true' ||
-    s.noHoliday === true ||
-    s.holidaySetting === true;
-  if (noHoliday) return '土日祝休み設定';
-
-  return null;
 }
 
 /**
@@ -273,6 +242,10 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
   else if (fields.showBeforeHire !== undefined) updateObj.show_before_hire = !!fields.showBeforeHire;
   if (fields.leave_grant_overrides !== undefined) updateObj.leave_grant_overrides = fields.leave_grant_overrides;
   else if (fields.leaveGrantOverrides !== undefined) updateObj.leave_grant_overrides = fields.leaveGrantOverrides;
+  if (fields.rotation_start_date !== undefined) updateObj.rotation_start_date = fields.rotation_start_date;
+  else if (fields.rotationStartDate !== undefined) updateObj.rotation_start_date = fields.rotationStartDate;
+  if (fields.next_placement !== undefined) updateObj.next_placement = fields.next_placement;
+  else if (fields.nextPlacement !== undefined) updateObj.next_placement = fields.nextPlacement;
   if (fields.no_holiday !== undefined) updateObj.no_holiday = !!fields.no_holiday;
   else if (fields.holidaySetting !== undefined) updateObj.no_holiday = !!fields.holidaySetting;
   if (fields.initial_leave_days !== undefined) updateObj.initial_leave_days = fields.initial_leave_days;
@@ -294,6 +267,8 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       error.message?.includes('hire_date') ||
       error.message?.includes('show_before_hire') ||
       error.message?.includes('leave_grant_overrides') ||
+      error.message?.includes('rotation_start_date') ||
+      error.message?.includes('next_placement') ||
       error.code === '42703'
     ) {
       const fallbackObj = { ...updateObj };
@@ -302,6 +277,8 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       delete fallbackObj.hire_date;
       delete fallbackObj.show_before_hire;
       delete fallbackObj.leave_grant_overrides;
+      delete fallbackObj.rotation_start_date;
+      delete fallbackObj.next_placement;
       const { data: fbData, error: fbError } = await supabase
         .from('staff')
         .update(fallbackObj)

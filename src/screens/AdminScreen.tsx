@@ -17,6 +17,12 @@ import {
   isMidMonthHire,
   getPreHireBadgeLabel,
   formatHireDateSlash,
+  getStaffRotationStartDate,
+  getStaffNextPlacement,
+  isStaffBaseRotationTarget,
+  isStaffRotationTargetForMonth,
+  isMidMonthRotationStart,
+  formatRotationStartDateSlash,
 } from '../utils/staffUtils';
 import { cloudStorage } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
@@ -1614,7 +1620,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                 <ThemeCard style={styles.rotationSectionCard}>
                   <ThemeText variant="caption" color={COLORS.textSecondary} style={{ lineHeight: 18, marginBottom: 10 }}>
                     土曜・日曜・祝日の自動割り当ては、このリストの番号順（#1 → #{rotationTargetList.length}）で前月の最終休日出勤者の直後から引き継がれます。{"\n"}
-                    番号バッジ（#1 等）をタップすると直接番号を指定して移動でき、右側の ↑ / ↓ ボタンで上下に入れ替えられます。スタッフの新規登録時は自動的に末尾へ追加され、削除・無効化時は自動的に詰められます。
+                    現在の判定対象月：<ThemeText bold color="#38bdf8">{currentYear}年{currentMonth + 1}月</ThemeText>（上のシフト自動割り当て対象月と連動しています）{"\n"}
+                    番号バッジ（#1 等）をタップすると直接番号を指定して移動でき、右側の ↑ / ↓ ボタンで上下に入れ替えられます。訪問リハ等で配置転換予定日が設定されているスタッフも事前に枠を保持し、開始日以降の対象月から自動割り当てに組み込まれます。
                   </ThemeText>
 
                   {rotationSaveMsg ? (
@@ -1659,7 +1666,16 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                       const isEntireMonthPreHire = isMonthEntirelyBeforeHire(staff, currentYear, currentMonth + 1);
                       const isMidMonthHireHere = isMidMonthHire(staff, currentYear, currentMonth + 1);
                       const isPreJoin = isEntireMonthPreHire || !!preHireTodayLabel;
-                      const isSkippedThisMonth = isCurrentMonthLeave || isEntireMonthPreHire;
+                      const staffRotStartDate = getStaffRotationStartDate(staff);
+                      const staffNextPlacement = getStaffNextPlacement(staff);
+                      const todayStr = normalizeDateStr(new Date()) || '';
+                      const isFutureRotStart = !!staffRotStartDate && staffRotStartDate > todayStr;
+                      const isNonBaseWithRotStart = !!staffRotStartDate && !isStaffBaseRotationTarget(staff);
+                      const showRotTransferBadge = isFutureRotStart || isNonBaseWithRotStart;
+                      const isRotTargetForCurrentMonth = isStaffRotationTargetForMonth(staff, currentYear, currentMonth + 1);
+                      const isMidMonthRotStartHere = isMidMonthRotationStart(staff, currentYear, currentMonth + 1);
+                      const isSkippedByRotStartThisMonth = !isRotTargetForCurrentMonth;
+                      const isSkippedThisMonth = isCurrentMonthLeave || isEntireMonthPreHire || isSkippedByRotStartThisMonth;
 
                       return (
                         <View
@@ -1710,6 +1726,36 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                                 </View>
                               ) : null}
 
+                              {/* 配置転換予定（ローテーション開始日）バッジ */}
+                              {showRotTransferBadge && staffRotStartDate ? (
+                                <>
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(14, 165, 233, 0.16)', borderColor: '#38bdf8' }]}>
+                                    <ThemeText variant="caption" bold color="#38bdf8" style={{ fontSize: 10 }}>
+                                      {`🔄 配置転換予定（${formatRotationStartDateSlash(staffRotStartDate)}〜ローテーション対象${staffNextPlacement ? `・${staffNextPlacement}` : ''}）`}
+                                    </ThemeText>
+                                  </View>
+                                  {isSkippedByRotStartThisMonth ? (
+                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: '#f59e0b' }]}>
+                                      <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 10 }}>
+                                        {`当月スキップ（対象外）`}
+                                      </ThemeText>
+                                    </View>
+                                  ) : isMidMonthRotStartHere ? (
+                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                      <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                        {`当月対象（${staffRotStartDate.slice(5).replace('-', '/')}〜）`}
+                                      </ThemeText>
+                                    </View>
+                                  ) : (
+                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                      <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                        {`当月対象`}
+                                      </ThemeText>
+                                    </View>
+                                  )}
+                                </>
+                              ) : null}
+
                               {/* ステータスバッジ */}
                               {statusStr.includes('長期休暇') ? (
                                 <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: '#f59e0b' }]}>
@@ -1735,13 +1781,13 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                                     ⏱️ 時短勤務
                                   </ThemeText>
                                 </View>
-                              ) : (
+                              ) : !showRotTransferBadge ? (
                                 <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.12)', borderColor: 'rgba(52, 211, 153, 0.35)' }]}>
                                   <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
                                     稼働中 ({statusStr})
                                   </ThemeText>
                                 </View>
-                              )}
+                              ) : null}
                             </View>
                           </View>
 
