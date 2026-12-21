@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { deduplicateRequests } from './requestUtils';
 import { recordAuditLog } from './auditLogger';
 import { Alert } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Helpers to map between camelCase (JS) and snake_case (SQL)
 export const mapToSql = (obj: any, mapping: Record<string, string>) => {
@@ -99,6 +100,18 @@ export interface FetchDateRangeOptions {
 
 export type MonthlyShiftResetMode = 'auto_only' | 'all';
 
+export interface MonthlyShiftBackup {
+  id: string;
+  year: number;
+  month: number;
+  mode: MonthlyShiftResetMode;
+  startDate: string;
+  endDate: string;
+  createdAt: string;
+  operatorName: string;
+  rows: any[];
+}
+
 export interface MonthlyShiftResetResult {
   mode: MonthlyShiftResetMode;
   year: number;
@@ -107,7 +120,262 @@ export interface MonthlyShiftResetResult {
   endDate: string;
   deletedCount: number;
   deletedCriteria: { id?: string; staffId?: string; staffName?: string; date?: string }[];
+  backup: MonthlyShiftBackup | null;
 }
+
+export interface MonthlyShiftRestoreResult {
+  backupId: string;
+  restoredCount: number;
+  rows: any[];
+  year: number;
+  month: number;
+  startDate: string;
+  endDate: string;
+  mode: MonthlyShiftResetMode;
+}
+
+const MONTHLY_SHIFT_BACKUPS_STORAGE_KEY = 'monthly_shift_reset_backups_v1';
+const MAX_MONTHLY_SHIFT_BACKUPS = 3;
+
+// ストレージ容量超過やネイティブ初期読み込み時にも同一セッション内で確実に復元できるようメモリキャッシュを併用
+let inMemoryMonthlyShiftBackups: MonthlyShiftBackup[] | null = null;
+
+const normalizeBackupList = (raw: any): MonthlyShiftBackup[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (b: any) =>
+        b &&
+        typeof b.id === 'string' &&
+        Number.isInteger(b.year) &&
+        Number.isInteger(b.month) &&
+        Array.isArray(b.rows)
+    )
+    .sort((a: MonthlyShiftBackup, b: MonthlyShiftBackup) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+};
+
+const readBackupsFromLocalStorageSync = (): MonthlyShiftBackup[] => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(MONTHLY_SHIFT_BACKUPS_STORAGE_KEY);
+      if (raw) {
+        const parsed = normalizeBackupList(JSON.parse(raw));
+        inMemoryMonthlyShiftBackups = parsed;
+        return parsed;
+      }
+    } catch (err) {
+      console.warn('[cloudStorage] Failed to read shift backups from localStorage:', err);
+    }
+  }
+  return Array.isArray(inMemoryMonthlyShiftBackups) ? [...inMemoryMonthlyShiftBackups] : [];
+};
+
+const persistMonthlyShiftBackups = async (backups: MonthlyShiftBackup[]): Promise<void> => {
+  const trimmed = normalizeBackupList(backups).slice(0, MAX_MONTHLY_SHIFT_BACKUPS);
+  inMemoryMonthlyShiftBackups = trimmed;
+
+  // 1. Web localStorage へ保存（QuotaExceededError 時は 3件 -> 2件 -> 1件 へ自動トリムしてリトライ）
+  if (typeof window !== 'undefined' && window.localStorage) {
+    let savedToLs = false;
+    for (let keep = trimmed.length; keep >= 1; keep--) {
+      const candidate = trimmed.slice(0, keep);
+      try {
+        window.localStorage.setItem(MONTHLY_SHIFT_BACKUPS_STORAGE_KEY, JSON.stringify(candidate));
+        savedToLs = true;
+        if (keep < trimmed.length) {
+          console.warn(
+            `[cloudStorage] localStorage quota limit reached: trimmed shift backups to latest ${keep} item(s).`
+          );
+          inMemoryMonthlyShiftBackups = candidate;
+        }
+        break;
+      } catch (err) {
+        console.warn(`[cloudStorage] localStorage backup save retry (keep=${keep}):`, err);
+      }
+    }
+    if (!savedToLs && trimmed.length === 0) {
+      try {
+        window.localStorage.removeItem(MONTHLY_SHIFT_BACKUPS_STORAGE_KEY);
+      } catch {}
+    }
+  }
+
+  // 2. AsyncStorage（React Native / 互換ストレージ）へも安全に保存（失敗しても本体処理は止めない）
+  try {
+    const finalList = inMemoryMonthlyShiftBackups || trimmed;
+    await AsyncStorage.setItem(MONTHLY_SHIFT_BACKUPS_STORAGE_KEY, JSON.stringify(finalList));
+  } catch (err) {
+    console.warn('[cloudStorage] AsyncStorage shift backup save warning:', err);
+  }
+};
+
+/**
+ * 保存済みの月間シフトバックアップ一覧（新しい順）を同期取得します。
+ * year / month を両方指定した場合は該当月のバックアップのみを返します。
+ */
+export const getMonthlyShiftBackups = (year?: number, month?: number): MonthlyShiftBackup[] => {
+  const all = readBackupsFromLocalStorageSync();
+  if (year !== undefined && month !== undefined) {
+    return all.filter((b) => b.year === year && b.month === month);
+  }
+  if (year !== undefined) {
+    return all.filter((b) => b.year === year);
+  }
+  return all;
+};
+
+/**
+ * AsyncStorage 互換ストレージも含めて保存済み月間シフトバックアップ一覧を非同期ロードします。
+ */
+export const loadMonthlyShiftBackupsAsync = async (
+  year?: number,
+  month?: number
+): Promise<MonthlyShiftBackup[]> => {
+  let list = readBackupsFromLocalStorageSync();
+  if (list.length === 0) {
+    try {
+      const raw = await AsyncStorage.getItem(MONTHLY_SHIFT_BACKUPS_STORAGE_KEY);
+      if (raw) {
+        list = normalizeBackupList(JSON.parse(raw));
+        inMemoryMonthlyShiftBackups = list;
+      }
+    } catch (err) {
+      console.warn('[cloudStorage] AsyncStorage shift backup load warning:', err);
+    }
+  }
+  if (year !== undefined && month !== undefined) {
+    return list.filter((b) => b.year === year && b.month === month);
+  }
+  if (year !== undefined) {
+    return list.filter((b) => b.year === year);
+  }
+  return list;
+};
+
+const sanitizeShiftRowForRestore = (row: any) => {
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const genUuid = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  };
+
+  const validKeys = [
+    'id',
+    'staff_id',
+    'staff_name',
+    'date',
+    'type',
+    'status',
+    'is_manual',
+    'hours',
+    'details',
+    'created_at',
+  ];
+  const obj: any = {};
+  validKeys.forEach((k) => {
+    if (row && row[k] !== undefined) {
+      obj[k] = row[k];
+    }
+  });
+
+  const rawId = String(obj.id || '').trim();
+  obj.id = uuidRegex.test(rawId) ? rawId : genUuid();
+  if (obj.staff_id !== undefined && obj.staff_id !== null) {
+    const rawStaffId = String(obj.staff_id).trim();
+    if (!uuidRegex.test(rawStaffId)) {
+      const matched = rawStaffId.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+      obj.staff_id = matched ? matched[0] : null;
+    } else {
+      obj.staff_id = rawStaffId;
+    }
+  }
+  if (!obj.status) obj.status = 'approved';
+  return obj;
+};
+
+/**
+ * 指定されたバックアップIDのスナップショットから shifts テーブルを復元（100件単位チャンク upsert）します。
+ */
+export const restoreShiftsFromBackup = async (
+  backupId: string,
+  operator?: { id?: string; name?: string }
+): Promise<MonthlyShiftRestoreResult> => {
+  const cleanId = String(backupId || '').trim();
+  if (!cleanId) {
+    throw new Error('復元対象のバックアップIDが指定されていません。');
+  }
+
+  const allBackups = await loadMonthlyShiftBackupsAsync();
+  const targetBackup = allBackups.find((b) => b.id === cleanId);
+  if (!targetBackup) {
+    throw new Error('指定されたバックアップが見つかりません（期限切れまたは上書き済みの可能性があります）。');
+  }
+
+  const rowsToRestore = Array.isArray(targetBackup.rows)
+    ? targetBackup.rows.map((r: any) => sanitizeShiftRowForRestore(r))
+    : [];
+
+  // 復元前後に Realtime 自己イベント抑止
+  markLocalMutation(5000);
+
+  const chunkSize = 100;
+  for (let i = 0; i < rowsToRestore.length; i += chunkSize) {
+    const chunk = rowsToRestore.slice(i, i + chunkSize);
+    const { error } = await supabase.from('shifts').upsert(chunk, { onConflict: 'id' });
+    if (error) {
+      console.error('[cloudStorage] restoreShiftsFromBackup upsert error:', error);
+      throw new Error(`シフトの復元に失敗しました: ${error.message}`);
+    }
+  }
+
+  markLocalMutation(5000);
+
+  const modeLabel = targetBackup.mode === 'all' ? '全シフト完全白紙化' : '自動生成シフトのみクリア';
+  recordAuditLog({
+    operatorId: operator?.id,
+    operatorName: operator?.name || '管理者',
+    actionType: 'SHIFT_UPDATE',
+    targetDate: targetBackup.startDate,
+    details: `${targetBackup.year}年${targetBackup.month}月のシフトリセット（${modeLabel}）直前のバックアップから ${rowsToRestore.length}件 を復元しました`,
+    beforeData: {
+      backupId: targetBackup.id,
+      backupCreatedAt: targetBackup.createdAt,
+      mode: targetBackup.mode,
+    },
+    afterData: {
+      restoredCount: rowsToRestore.length,
+      year: targetBackup.year,
+      month: targetBackup.month,
+      startDate: targetBackup.startDate,
+      endDate: targetBackup.endDate,
+    },
+  }).catch((err) => {
+    console.warn('[cloudStorage] restoreShiftsFromBackup audit log warning:', err);
+  });
+
+  console.log(
+    `✅ [cloudStorage] restoreShiftsFromBackup completed: ${targetBackup.year}-${String(targetBackup.month).padStart(2, '0')}, restored=${rowsToRestore.length}`
+  );
+
+  return {
+    backupId: targetBackup.id,
+    restoredCount: rowsToRestore.length,
+    rows: rowsToRestore,
+    year: targetBackup.year,
+    month: targetBackup.month,
+    startDate: targetBackup.startDate,
+    endDate: targetBackup.endDate,
+    mode: targetBackup.mode,
+  };
+};
 
 const PROTECTED_LEAVE_TYPES_FOR_AUTO_RESET = new Set([
   '年休', '有給休暇', '有休', '年給', '有給',
@@ -966,10 +1234,10 @@ export const cloudStorage = {
     // Realtime 自己更新イベントによるリフェッチ復活を防止
     markLocalMutation(5000);
 
-    // 1. 対象月の shifts レコードを事前取得（正確な削除件数・対象抽出・楽観的UI更新用）
+    // 1. 対象月の shifts レコードを全カラム事前取得（完全復元用バックアップ・正確な削除件数・楽観的UI更新用）
     const { data: monthShifts, error: fetchErr } = await supabase
       .from('shifts')
-      .select('id, staff_id, staff_name, date, type, is_manual, details')
+      .select('*')
       .gte('date', startDate)
       .lte('date', endDate)
       .limit(20000);
@@ -984,6 +1252,31 @@ export const cloudStorage = {
       mode === 'all'
         ? allMonthRows
         : allMonthRows.filter((row: any) => isAutoGeneratedShiftRecord(row));
+
+    // 1.5. 削除実行直前にスナップショットを自動バックアップ保存（失敗してもクリア処理自体は止めない）
+    let createdBackup: MonthlyShiftBackup | null = null;
+    if (targetRows.length > 0) {
+      try {
+        const nowIso = new Date().toISOString();
+        const backupId = `shift_backup_${year}${monthPad}_${mode}_${Date.now()}`;
+        const clonedRows = JSON.parse(JSON.stringify(targetRows));
+        createdBackup = {
+          id: backupId,
+          year,
+          month,
+          mode,
+          startDate,
+          endDate,
+          createdAt: nowIso,
+          operatorName: operator?.name || '管理者',
+          rows: clonedRows,
+        };
+        const existingBackups = await loadMonthlyShiftBackupsAsync();
+        await persistMonthlyShiftBackups([createdBackup, ...existingBackups]);
+      } catch (backupErr) {
+        console.warn('[cloudStorage] Pre-clear shift backup warning (continuing reset):', backupErr);
+      }
+    }
 
     const deletedCriteria = targetRows.map((row: any) => ({
       id: row.id ? String(row.id) : undefined,
@@ -1059,8 +1352,13 @@ export const cloudStorage = {
       endDate,
       deletedCount: targetRows.length,
       deletedCriteria,
+      backup: createdBackup,
     };
   },
+
+  getMonthlyShiftBackups,
+  loadMonthlyShiftBackupsAsync,
+  restoreShiftsFromBackup,
 
   /**
    * 特定の月のリクエストを物理削除、またはステータス変更でクリアします
