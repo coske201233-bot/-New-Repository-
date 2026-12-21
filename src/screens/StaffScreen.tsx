@@ -20,7 +20,15 @@ import {
 } from '../utils/staffUtils';
 import { cloudStorage } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
-import { calculateRemainingLeaveHours, formatRemainingLeave, calculateUsedLeaveHours, calculateMandatoryLeaveStatus } from '../utils/leaveUtils';
+import {
+  calculateRemainingLeaveHours,
+  formatRemainingLeave,
+  calculateUsedLeaveHours,
+  calculateMandatoryLeaveStatus,
+  calculateAutoGrantedLeaveDays,
+  formatAutoGrantBreakdown,
+  AutoGrantedLeaveResult,
+} from '../utils/leaveUtils';
 import { createStaffApi, updateStaffInfoApi, updateStaffPasswordApi, deleteStaffApi, directStaffDbUpdate } from '../utils/adminStaffApi';
 import { recordAuditLog } from '../utils/auditLogger';
 import { checkIsAdmin } from '../utils/authUtils';
@@ -818,44 +826,60 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     [requests, shifts, debugStaffList]
   );
 
-  // 年間集計（残年休・5日必修）は暦年または会計年度が変わった時のみ再計算（同年度内の月移動時は0ms）
+  // 年間集計（自動付与・残年休・5日必修）は暦年または会計年度が変わった時のみ再計算（同年度内の月移動時は0ms）
   const staffAnnualLeaveMap = useMemo(() => {
-    const map = new Map<string, { remLeaveText: string; mStatus: any }>();
+    const map = new Map<string, { remLeaveText: string; mStatus: any; autoGrant: AutoGrantedLeaveResult; grantBreakdownText: string }>();
     const leaveReferenceDate = new Date(activeYear, activeFiscalYear === activeYear ? 3 : 0, 1);
     (filteredStaff || []).forEach(staff => {
       if (!staff) return;
       const staffPos = staff.position || staff.role || '';
 
-      const uKey1 = `initial_leave_days_${staff.id}`;
-      const uKey2 = `initial_leave_days_${staff.email}`;
-      const uKey3 = `initial_leave_days_${staff.name}`;
-      let initLeaveDays = Number(staff.initial_leave_days ?? staff.initialLeaveDays ?? 20);
-      if (typeof window !== 'undefined') {
-        const s1 = localStorage.getItem(uKey1);
-        const s2 = localStorage.getItem(uKey2);
-        const s3 = localStorage.getItem(uKey3);
-        if (s1 !== null && !isNaN(parseFloat(s1))) initLeaveDays = parseFloat(s1);
-        else if (s2 !== null && !isNaN(parseFloat(s2))) initLeaveDays = parseFloat(s2);
-        else if (s3 !== null && !isNaN(parseFloat(s3))) initLeaveDays = parseFloat(s3);
-      }
-
-      const remLeaveHours = calculateRemainingLeaveHours(initLeaveDays, allCalendarData, staff, staffPos, leaveReferenceDate);
+      const autoGrant = calculateAutoGrantedLeaveDays(staff, allCalendarData, leaveReferenceDate);
+      const remLeaveHours = calculateRemainingLeaveHours(autoGrant.totalDays, allCalendarData, staff, staffPos, leaveReferenceDate);
       const remLeaveText = formatRemainingLeave(remLeaveHours, staffPos);
       const mStatus = calculateMandatoryLeaveStatus(staff, allCalendarData, leaveReferenceDate);
+      const grantBreakdownText = formatAutoGrantBreakdown(autoGrant);
 
-      map.set(String(staff.id), { remLeaveText, mStatus });
+      map.set(String(staff.id), { remLeaveText, mStatus, autoGrant, grantBreakdownText });
     });
     return map;
   }, [filteredStaff, allCalendarData, activeYear, activeFiscalYear]);
 
+  // 編集モーダル用: 自動付与（年20日＋前年度繰越・端数切捨／上限40日）のリアルタイムプレビュー（トップレベルHook配置）
+  const editingStaffAutoGrantPreview = useMemo(() => {
+    if (!editingStaff) return null;
+    const leaveReferenceDate = new Date(activeYear, activeFiscalYear === activeYear ? 3 : 0, 1);
+    const nextLeaveReferenceDate = new Date(activeYear + 1, activeFiscalYear === activeYear ? 3 : 0, 1);
+    const parsedInput = parseFloat(regInitialLeaveDays);
+    const customBase = !isNaN(parsedInput) && parsedInput >= 0 ? parsedInput : 20;
+    const previewStaff = {
+      ...editingStaff,
+      position: regTitle,
+      hire_date: regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null,
+      hireDate: regHireDate.trim() ? regHireDate.trim().replace(/\//g, '-').slice(0, 10) : null,
+    };
+    const currentGrant = calculateAutoGrantedLeaveDays(previewStaff, allCalendarData, leaveReferenceDate, {
+      customBaseInitialDays: customBase,
+    });
+    const nextGrant = calculateAutoGrantedLeaveDays(previewStaff, allCalendarData, nextLeaveReferenceDate, {
+      customBaseInitialDays: customBase,
+    });
+    return {
+      current: currentGrant,
+      currentBreakdown: formatAutoGrantBreakdown(currentGrant),
+      next: nextGrant,
+      nextBreakdown: formatAutoGrantBreakdown(nextGrant),
+    };
+  }, [editingStaff, regTitle, regHireDate, regInitialLeaveDays, allCalendarData, activeYear, activeFiscalYear]);
+
   // 月次統計（平日・休出）のみを月変更時に再計算し、年間集計結果と合流
   const staffCardDataMap = useMemo(() => {
-    const map = new Map<string, { stats: { workDays: number; holidayWorkDays: number; leaveHours: string }; remLeaveText: string; mStatus: any }>();
+    const map = new Map<string, { stats: { workDays: number; holidayWorkDays: number; leaveHours: string }; remLeaveText: string; mStatus: any; autoGrant?: AutoGrantedLeaveResult; grantBreakdownText?: string }>();
     (filteredStaff || []).forEach(staff => {
       if (!staff) return;
       const stats = calculateMonthlyStats(staff, activeDate, scheduleIndex);
-      const annual = staffAnnualLeaveMap.get(String(staff.id)) || { remLeaveText: '0日0.00時間', mStatus: null };
-      map.set(String(staff.id), { stats, remLeaveText: annual.remLeaveText, mStatus: annual.mStatus });
+      const annual = staffAnnualLeaveMap.get(String(staff.id)) || { remLeaveText: '0日0.00時間', mStatus: null, autoGrant: undefined, grantBreakdownText: '' };
+      map.set(String(staff.id), { stats, remLeaveText: annual.remLeaveText, mStatus: annual.mStatus, autoGrant: annual.autoGrant, grantBreakdownText: annual.grantBreakdownText });
     });
 
     return map;
@@ -1021,6 +1045,11 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                       <ThemeText bold color="#38bdf8">
                         {cardData?.remLeaveText || '0.0日'}
                       </ThemeText>
+                      {cardData?.autoGrant && (
+                        <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 9, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
+                          付与{cardData.autoGrant.totalDays}日 ({cardData.grantBreakdownText})
+                        </ThemeText>
+                      )}
                     </View>
                     <View style={styles.statBox}>
                       <ThemeText variant="caption" color={COLORS.textSecondary}>5日必修</ThemeText>
@@ -1279,6 +1308,14 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   onChangeText={setNewInitialLeaveDays}
                   keyboardType="numeric"
                 />
+                <View style={{ marginTop: 8, padding: 10, borderRadius: 10, backgroundColor: 'rgba(56, 189, 248, 0.08)', borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.22)' }}>
+                  <ThemeText variant="caption" color="#38bdf8" bold style={{ fontSize: 11 }}>
+                    ✨ 年休の自動付与・繰越ルール（上限40日）
+                  </ThemeText>
+                  <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 11, marginTop: 2, lineHeight: 16 }}>
+                    翌期以降（正職員: 毎年1/1、会計年度: 毎年4/1）は自動で「前年度残日数（端数切捨）＋ 20日（上限40日）」が算出されます。初年度や例外のみ上で手動設定してください。
+                  </ThemeText>
+                </View>
 
                 <ThemeText variant="label" style={{ marginBottom: 8, marginTop: 14 }}>休日設定 (自動割当条件)</ThemeText>
                 <TouchableOpacity 
@@ -1376,6 +1413,26 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                   onChangeText={setRegInitialLeaveDays}
                   keyboardType="numeric"
                 />
+                {editingStaffAutoGrantPreview && (
+                  <View style={{ marginTop: 8, padding: 10, borderRadius: 10, backgroundColor: 'rgba(56, 189, 248, 0.08)', borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.22)' }}>
+                    <ThemeText variant="caption" color="#38bdf8" bold style={{ fontSize: 11 }}>
+                      ✨ 自動付与・繰越プレビュー（年20日＋前年度繰越・端数切捨／上限40日）
+                    </ThemeText>
+                    <ThemeText variant="caption" color="white" style={{ fontSize: 11, marginTop: 4 }}>
+                      当期（{editingStaffAutoGrantPreview.current.periodLabel}）：
+                      <ThemeText bold color="#34d399"> {editingStaffAutoGrantPreview.current.totalDays}日 </ThemeText>
+                      （{editingStaffAutoGrantPreview.currentBreakdown}）
+                    </ThemeText>
+                    <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 11, marginTop: 2 }}>
+                      翌期見込（{editingStaffAutoGrantPreview.next.periodLabel}）：
+                      <ThemeText bold color="#38bdf8"> {editingStaffAutoGrantPreview.next.totalDays}日 </ThemeText>
+                      （{editingStaffAutoGrantPreview.nextBreakdown}）
+                    </ThemeText>
+                    <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginTop: 4 }}>
+                      ※ 上の入力欄は基準年（{editingStaffAutoGrantPreview.current.baseStartYear}年{regTitle.includes('会計年度') ? '度' : ''}）の開始付与日数です。翌期以降はDBの手動更新なしで自動計算されます。
+                    </ThemeText>
+                  </View>
+                )}
 
                 <ThemeText variant="label" style={{ marginBottom: 8, marginTop: 14 }}>アプリ権限</ThemeText>
                 <View style={styles.typeGrid}>

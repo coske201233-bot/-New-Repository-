@@ -10,6 +10,12 @@ import { getStaffHireDate, isDateBeforeHire, isMonthEntirelyBeforeHire } from '.
 
 export const HOURS_PER_DAY = 7.75;
 export const FISCAL_YEAR_HOURS_PER_DAY = 7.5;
+export const ANNUAL_LEAVE_GRANT_DAYS = 20;
+export const MAX_ANNUAL_LEAVE_DAYS = 40;
+/** アプリ導入時の年休基準年（正職員: 2026年1/1〜、会計年度: 2026年4/1〜） */
+export const DEFAULT_LEAVE_BASE_YEAR = 2026;
+/** 無限再帰・過剰遡りを防ぐ最大繰越世代数 */
+const MAX_ROLLOVER_GENERATIONS = 5;
 
 // デバッグ用監査ログフラグ（通常時は false にしてメインスレッドのブロッキングを解消）
 const DEBUG_LEAVE_AUDIT = false;
@@ -638,6 +644,200 @@ export interface AnnualLeaveRateResult {
   isMandatoryMet: boolean;   // 5日必修(5.0日以上)達成済みか
 }
 
+export interface AutoGrantedLeaveResult {
+  /** 当年度の最終付与日数（上限40日適用済み） */
+  totalDays: number;
+  /** 当年度の年間新規付与日数（基本20日。基準年に手動で20未満設定時のみその値） */
+  annualGrant: number;
+  /** 前年度からの繰越日数（端数切り捨て・マイナス時は0） */
+  carryOverDays: number;
+  /** 上限40日により切り捨てられた超過日数 */
+  cappedOutDays: number;
+  /** 1日あたりの換算時間数（正職員 7.75h / 会計年度 7.50h） */
+  hoursPerDay: number;
+  /** 会計年度職員か */
+  isFiscalYear: boolean;
+  /** 対象期間ラベル（例: '2026年1月1日〜12月31日' / '2026年4月1日〜2027年3月31日'） */
+  periodLabel: string;
+  /** 対象期間の開始年 */
+  periodStartYear: number;
+  /** 自動繰越計算が適用された年か（false = 基準年・手動初期値ベース） */
+  isAutoRolledOver: boolean;
+  /** 基準年（ベース年） */
+  baseStartYear: number;
+  /** 前年度末の残時間数（自動繰越時のみ算出、基準年は null） */
+  prevRemainingHours: number | null;
+}
+
+export interface AutoGrantOptions {
+  /** DB/localStorage の初期付与日数を手動上書きしたい場合（プレビュー等） */
+  customBaseInitialDays?: number;
+  /** 基準となる開始年を明示指定したい場合（省略時は入職年または DEFAULT_LEAVE_BASE_YEAR） */
+  baseStartYear?: number;
+  /** 遡り上限世代数（デフォルト: 5） */
+  maxDepth?: number;
+}
+
+/**
+ * DB / localStorage からスタッフの基準年付与日数（initial_leave_days）を取得します（未設定時は 20）
+ */
+export const getStaffBaseInitialLeaveDays = (
+  staff: any,
+  defaultDays: number = ANNUAL_LEAVE_GRANT_DAYS
+): number => {
+  if (!staff || typeof staff !== 'object') return defaultDays;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const s1 = staff.id ? localStorage.getItem(`initial_leave_days_${staff.id}`) : null;
+      const s2 = staff.email ? localStorage.getItem(`initial_leave_days_${staff.email}`) : null;
+      const s3 = staff.name ? localStorage.getItem(`initial_leave_days_${staff.name}`) : null;
+      if (s1 !== null && !isNaN(parseFloat(s1))) return parseFloat(s1);
+      if (s2 !== null && !isNaN(parseFloat(s2))) return parseFloat(s2);
+      if (s3 !== null && !isNaN(parseFloat(s3))) return parseFloat(s3);
+    } catch {}
+  }
+  const raw = staff.initial_leave_days ?? staff.initialLeaveDays;
+  if (raw !== undefined && raw !== null && raw !== '' && !isNaN(Number(raw))) {
+    return Number(raw);
+  }
+  return defaultDays;
+};
+
+/**
+ * スタッフの基準開始年を決定します（入職日がある場合は入職年度、それ以外は導入基準年 2026）
+ */
+const resolveStaffLeaveBaseYear = (
+  staff: any,
+  isFiscalYear: boolean,
+  explicitBaseYear?: number
+): number => {
+  if (typeof explicitBaseYear === 'number' && !isNaN(explicitBaseYear)) {
+    return explicitBaseYear;
+  }
+  const hireDateStr = getStaffHireDate(staff);
+  if (hireDateStr && /^\d{4}-\d{2}-\d{2}$/.test(hireDateStr)) {
+    const hYear = parseInt(hireDateStr.slice(0, 4), 10);
+    const hMonth = parseInt(hireDateStr.slice(5, 7), 10);
+    if (!isNaN(hYear) && !isNaN(hMonth)) {
+      const hirePeriodStartYear = isFiscalYear ? (hMonth >= 4 ? hYear : hYear - 1) : hYear;
+      return Math.max(DEFAULT_LEAVE_BASE_YEAR, hirePeriodStartYear);
+    }
+  }
+  return DEFAULT_LEAVE_BASE_YEAR;
+};
+
+/**
+ * 年休の自動付与（正職員・会計年度ともに年20日）・前年度繰越（端数切り捨て）・上限40日ルールを
+ * 厳密に計算する純粋関数です。
+ *
+ * - 正職員: 毎年1月1日時点で20日付与（集計期間: 1/1〜12/31 / 7.75h）
+ * - 会計年度職員: 毎年4月1日時点で20日付与（集計期間: 4/1〜翌3/31 / 7.50h）
+ * - 前年度繰越: Math.max(0, Math.floor(prevRemainingHours / hoursPerDay))（端数切り捨て・マイナス時は0）
+ * - 上限キャップ: Math.min(40, 20 + carryOverDays)
+ * - 基準年（導入初年度または入職初年度）は DB の initial_leave_days を初期値として尊重し、
+ *   翌期間以降に進むと DB を手動更新しなくても自動で繰越＋20日（上限40日）を算出します。
+ * - 無限再帰を防ぐため反復ループ＋最大世代数ガードで確実に打ち切ります。
+ */
+export const calculateAutoGrantedLeaveDays = (
+  staff: any,
+  requests: any[],
+  targetYearOrDate: number | Date = new Date(),
+  options?: AutoGrantOptions
+): AutoGrantedLeaveResult => {
+  const staffPos = typeof staff === 'object' ? (staff?.position || staff?.role || '') : '';
+  const isFiscalYear = isFiscalYearLeaveStaff(staff, staffPos);
+  const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
+  const periodRange = getLeavePeriodRange(isFiscalYear, targetYearOrDate);
+  const targetStartYear = periodRange.startYear;
+
+  const baseInitialDays =
+    options?.customBaseInitialDays !== undefined && !isNaN(options.customBaseInitialDays)
+      ? Number(options.customBaseInitialDays)
+      : getStaffBaseInitialLeaveDays(staff, ANNUAL_LEAVE_GRANT_DAYS);
+  const safeBaseDays = Math.max(0, baseInitialDays);
+
+  const baseStartYear = resolveStaffLeaveBaseYear(staff, isFiscalYear, options?.baseStartYear);
+
+  // 基準年（アプリ導入初年度・入職初年度）またはそれ以前：DB/手動設定の初期付与日数を尊重
+  if (targetStartYear <= baseStartYear) {
+    const cappedTotal = Math.min(MAX_ANNUAL_LEAVE_DAYS, safeBaseDays);
+    const annualGrant = safeBaseDays >= ANNUAL_LEAVE_GRANT_DAYS ? ANNUAL_LEAVE_GRANT_DAYS : safeBaseDays;
+    const carryOverDays =
+      safeBaseDays > ANNUAL_LEAVE_GRANT_DAYS
+        ? Math.round((cappedTotal - ANNUAL_LEAVE_GRANT_DAYS) * 10) / 10
+        : 0;
+    const cappedOutDays = Math.max(0, Math.round((safeBaseDays - MAX_ANNUAL_LEAVE_DAYS) * 10) / 10);
+
+    return {
+      totalDays: cappedTotal,
+      annualGrant,
+      carryOverDays,
+      cappedOutDays,
+      hoursPerDay,
+      isFiscalYear,
+      periodLabel: periodRange.label,
+      periodStartYear: targetStartYear,
+      isAutoRolledOver: false,
+      baseStartYear,
+      prevRemainingHours: null,
+    };
+  }
+
+  // 翌年度以降：最大世代数ガード付き反復ループで前年度残（端数切り捨て）＋20日（上限40日）を連鎖算出
+  const maxDepth = Math.max(1, Math.min(10, options?.maxDepth ?? MAX_ROLLOVER_GENERATIONS));
+  const loopStartYear = Math.max(baseStartYear, targetStartYear - maxDepth);
+
+  let currentGrantDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, safeBaseDays);
+  let lastCarryOverDays = 0;
+  let lastCappedOutDays = 0;
+  let lastPrevRemainingHours: number | null = null;
+
+  for (let y = loopStartYear; y < targetStartYear; y++) {
+    const usedHoursInPrev = calculateUsedLeaveHours(requests, staff, staffPos, y);
+    const prevRemainingHours = currentGrantDays * hoursPerDay - usedHoursInPrev;
+    // 浮動小数点誤差（例: 18.999999999999996）のみ吸収して厳密に端数切り捨て
+    const rawCarryDays = Math.floor((prevRemainingHours + 1e-9) / hoursPerDay);
+    const carryOverDays = Math.max(0, rawCarryDays);
+    const rawTotal = ANNUAL_LEAVE_GRANT_DAYS + carryOverDays;
+    const nextTotalDays = Math.min(MAX_ANNUAL_LEAVE_DAYS, rawTotal);
+    const cappedOutDays = Math.max(0, rawTotal - MAX_ANNUAL_LEAVE_DAYS);
+
+    currentGrantDays = nextTotalDays;
+    lastCarryOverDays = carryOverDays;
+    lastCappedOutDays = cappedOutDays;
+    lastPrevRemainingHours = prevRemainingHours;
+  }
+
+  return {
+    totalDays: currentGrantDays,
+    annualGrant: ANNUAL_LEAVE_GRANT_DAYS,
+    carryOverDays: lastCarryOverDays,
+    cappedOutDays: lastCappedOutDays,
+    hoursPerDay,
+    isFiscalYear,
+    periodLabel: periodRange.label,
+    periodStartYear: targetStartYear,
+    isAutoRolledOver: true,
+    baseStartYear,
+    prevRemainingHours: lastPrevRemainingHours,
+  };
+};
+
+/**
+ * 付与日数の内訳表示文字列を生成します（例: '繰越14日＋付与20日' / '繰越25日＋付与20日／上限40日'）
+ */
+export const formatAutoGrantBreakdown = (grant: AutoGrantedLeaveResult): string => {
+  const fmt = (n: number) => (n % 1 === 0 ? String(n) : n.toFixed(1));
+  if (grant.isAutoRolledOver) {
+    const base = `繰越${fmt(grant.carryOverDays)}日＋付与${fmt(grant.annualGrant)}日`;
+    return grant.cappedOutDays > 0 ? `${base}／上限40日` : base;
+  }
+  if (grant.carryOverDays > 0) {
+    return `繰越${fmt(grant.carryOverDays)}日＋付与${fmt(grant.annualGrant)}日`;
+  }
+  return `付与${fmt(grant.totalDays)}日`;
+};
+
 /**
  * 年休取得率（付与年休に対する消化率 %）および取得日数・付与日数を計算します
  * 集計対象期間:
@@ -654,31 +854,14 @@ export const calculateAnnualLeaveRate = (
   const isFiscalYear = isFiscalYearLeaveStaff(staff);
   const hoursPerDay = isFiscalYear ? FISCAL_YEAR_HOURS_PER_DAY : HOURS_PER_DAY;
 
-  // 付与日数の取得
+  // 付与日数の取得（customInitialDays 未指定時は自動付与・繰越・上限40日ルールを適用）
   let grantedDays = 0;
   if (customInitialDays !== undefined && !isNaN(customInitialDays)) {
     grantedDays = Number(customInitialDays);
   } else if (staff && typeof staff === 'object') {
-    let savedVal: number | null = null;
-    if (typeof window !== 'undefined') {
-      const s1 = localStorage.getItem(`initial_leave_days_${staff.id}`);
-      const s2 = localStorage.getItem(`initial_leave_days_${staff.email}`);
-      const s3 = localStorage.getItem(`initial_leave_days_${staff.name}`);
-      if (s1 !== null && !isNaN(parseFloat(s1))) savedVal = parseFloat(s1);
-      else if (s2 !== null && !isNaN(parseFloat(s2))) savedVal = parseFloat(s2);
-      else if (s3 !== null && !isNaN(parseFloat(s3))) savedVal = parseFloat(s3);
-    }
-    if (savedVal !== null) {
-      grantedDays = savedVal;
-    } else if (staff.initial_leave_days !== undefined && staff.initial_leave_days !== null && !isNaN(Number(staff.initial_leave_days))) {
-      grantedDays = Number(staff.initial_leave_days);
-    } else if (staff.initialLeaveDays !== undefined && staff.initialLeaveDays !== null && !isNaN(Number(staff.initialLeaveDays))) {
-      grantedDays = Number(staff.initialLeaveDays);
-    } else {
-      grantedDays = 20;
-    }
+    grantedDays = calculateAutoGrantedLeaveDays(staff, requests, targetYearOrDate).totalDays;
   } else {
-    grantedDays = 20;
+    grantedDays = ANNUAL_LEAVE_GRANT_DAYS;
   }
 
   // カレンダー画面と同一の日付別最優先レコード解決 (Day Map)

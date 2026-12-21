@@ -39,6 +39,8 @@ import {
   calculateUsedLeaveHours, 
   calculateMandatoryLeaveStatus, 
   calculateAnnualLeaveRate,
+  calculateAutoGrantedLeaveDays,
+  formatAutoGrantBreakdown,
   calculateAllStaffMonthlyNonWorkingHours,
   calculateStaffMonthlyNonWorkingHours,
   calculateWeeklyFloorNonWorkingHours,
@@ -227,28 +229,14 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         return true;
       })
       .map(s => {
-        // 付与日数の取得 (localStorage または DB値)
-        const getStaffInitDays = () => {
-          const uKey1 = `initial_leave_days_${s?.id}`;
-          const uKey2 = `initial_leave_days_${s?.email}`;
-          const uKey3 = `initial_leave_days_${s?.name}`;
-          if (typeof window !== 'undefined') {
-            const s1 = localStorage.getItem(uKey1);
-            const s2 = localStorage.getItem(uKey2);
-            const s3 = localStorage.getItem(uKey3);
-            if (s1 !== null && !isNaN(parseFloat(s1))) return parseFloat(s1);
-            if (s2 !== null && !isNaN(parseFloat(s2))) return parseFloat(s2);
-            if (s3 !== null && !isNaN(parseFloat(s3))) return parseFloat(s3);
-          }
-          const raw = s?.initial_leave_days ?? s?.initialLeaveDays;
-          return (raw !== undefined && raw !== null && !isNaN(Number(raw))) ? Number(raw) : 0;
-        };
-
         const staffPos = s?.position || s?.role || '';
         const isFiscal = isFiscalYearLeaveStaff(s, staffPos);
         const periodRange = getLeavePeriodRange(isFiscal, leaveRefDate);
-        const grantDays = getStaffInitDays();
-        const hoursPerDay = getLeaveHoursPerDay(staffPos);
+        // 自動付与（年20日＋前年度繰越・端数切り捨て／上限40日）で当期付与日数を算出
+        const autoGrant = calculateAutoGrantedLeaveDays(s, allCalendarData, leaveRefDate);
+        const grantDays = autoGrant.totalDays;
+        const grantBreakdownText = formatAutoGrantBreakdown(autoGrant);
+        const hoursPerDay = autoGrant.hoursPerDay;
         
         // 正職員: 1月1日〜12月31日（暦年）、会計年度職員: 4月1日〜翌3月31日（年度）の残年休計算
         const remLeaveHours = calculateRemainingLeaveHours(grantDays, allCalendarData, s, staffPos, leaveRefDate);
@@ -287,12 +275,14 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         const formattedGrantDays = grantDays % 1 === 0 ? grantDays.toFixed(0) : grantDays.toFixed(1);
         const formattedRemDays = remLeaveDays % 1 === 0 ? remLeaveDays.toFixed(0) : remLeaveDays.toFixed(1);
 
-        const displayText = `取得 ${formattedUsedDays}日 / 付与 ${formattedGrantDays}日（残 ${formattedRemDays}日）`;
+        const displayText = `取得 ${formattedUsedDays}日 / 付与 ${formattedGrantDays}日（${grantBreakdownText}）｜残 ${formattedRemDays}日 (${formattedRemStr})`;
 
         return {
           staff: s,
           isFiscalYear: isFiscal,
           periodLabel: periodRange.label,
+          autoGrant,
+          grantBreakdownText,
           grantDays,
           usedDays,
           remLeaveHours,
@@ -728,7 +718,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
             <td style="text-align: left; padding-left: 8px; font-weight: bold;">${s.name}${empTag}</td>
             <td>${s.jobType || s.profession || '-'}</td>
             <td>${s.placement || s.department || '-'}</td>
-            <td style="font-weight: bold;">${formattedGrant}日</td>
+            <td style="font-weight: bold;">${formattedGrant}日<br/><span style="font-size:9px; color:#64748b; font-weight:normal;">(${item.grantBreakdownText})</span></td>
             <td style="font-weight: bold; color: #0284c7;">${formattedUsed}日</td>
             <td>${formattedRem}日 (${item.formattedRemStr})</td>
             <td style="font-weight: bold; color: ${item.ratePercent >= 70 ? '#16a34a' : (item.ratePercent >= 40 ? '#0284c7' : '#ea580c')};">${item.rateStr}</td>
@@ -779,7 +769,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
               </tbody>
             </table>
             <div class="summary">
-              ※取得日数 = 付与日数 - 残年休（日数換算） / 年休取得率(%) = (取得日数 / 付与日数) × 100
+              ※取得日数 = 付与日数 - 残年休（日数換算） / 年休取得率(%) = (取得日数 / 付与日数) × 100<br/>
+              ※自動付与ルール: 年間付与20日（正職員: 毎年1/1、会計年度: 毎年4/1）＋前年度残日数繰越（端数切捨・マイナス時は0日）／上限40日
             </div>
             <script>window.onload=function(){window.print();};<\/script>
           </body>
@@ -2473,7 +2464,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                         </View>
                       </View>
                       
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                         <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 11 }}>
                           付与: <ThemeText bold color="white">{item.grantDays}日</ThemeText> | 取得: <ThemeText bold color="#38bdf8">{item.usedDays}日</ThemeText> | 残: <ThemeText bold color="#a855f7">{item.formattedRemStr}</ThemeText>
                         </ThemeText>
@@ -2481,6 +2472,9 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                           {item.mStatus.isCompleted ? '5日達成済' : item.mStatus.displayText}
                         </ThemeText>
                       </View>
+                      <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 10, marginBottom: 6 }}>
+                        付与内訳: {item.grantBreakdownText}
+                      </ThemeText>
 
                       <View style={styles.leaveProgressBarTrack}>
                         <View style={[styles.leaveProgressBarFill, { width: `${barWidth}%`, backgroundColor: item.statusColor }]} />
