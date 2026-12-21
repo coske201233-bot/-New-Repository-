@@ -26,6 +26,8 @@ import {
   calculateUsedLeaveHours,
   calculateMandatoryLeaveStatus,
   calculateAutoGrantedLeaveDays,
+  calculateLeaveSummaryForPeriod,
+  getStaffBaseInitialLeaveDays,
   formatAutoGrantBreakdown,
   AutoGrantedLeaveResult,
 } from '../utils/leaveUtils';
@@ -160,18 +162,19 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
       } else if (data) {
         const mappedData = data.map((item: any) => {
           const uKey = `initial_leave_days_${item.id || item.email || item.name}`;
+          const dbInitRaw = item.initial_leave_days ?? item.initialLeaveDays;
           let initDays = 20;
 
-          if (typeof window !== 'undefined') {
+          if (dbInitRaw !== null && dbInitRaw !== undefined && dbInitRaw !== '' && !isNaN(Number(dbInitRaw))) {
+            initDays = Number(dbInitRaw);
+            if (typeof window !== 'undefined') {
+              localStorage.setItem(uKey, String(initDays));
+            }
+          } else if (typeof window !== 'undefined') {
             const saved = localStorage.getItem(uKey);
             if (saved !== null && !isNaN(parseFloat(saved))) {
               initDays = parseFloat(saved);
-            } else if (item.initial_leave_days !== null && item.initial_leave_days !== undefined && !isNaN(Number(item.initial_leave_days))) {
-              initDays = Number(item.initial_leave_days);
-              localStorage.setItem(uKey, String(initDays));
             }
-          } else if (item.initial_leave_days !== null && item.initial_leave_days !== undefined && !isNaN(Number(item.initial_leave_days))) {
-            initDays = Number(item.initial_leave_days);
           }
 
           let leaveStart = item.leave_start_date || item.leaveStartDate || null;
@@ -355,19 +358,7 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     setRegName(staffToEdit.name || '');
     setRegEmail(staffToEdit.email || '');
 
-    const uKey1 = `initial_leave_days_${staffToEdit.id}`;
-    const uKey2 = `initial_leave_days_${staffToEdit.email}`;
-    const uKey3 = `initial_leave_days_${staffToEdit.name}`;
-    let savedVal = Number(staffToEdit.initial_leave_days ?? staffToEdit.initialLeaveDays ?? 20);
-
-    if (typeof window !== 'undefined') {
-      const s1 = localStorage.getItem(uKey1);
-      const s2 = localStorage.getItem(uKey2);
-      const s3 = localStorage.getItem(uKey3);
-      if (s1 !== null && !isNaN(parseFloat(s1))) savedVal = parseFloat(s1);
-      else if (s2 !== null && !isNaN(parseFloat(s2))) savedVal = parseFloat(s2);
-      else if (s3 !== null && !isNaN(parseFloat(s3))) savedVal = parseFloat(s3);
-    }
+    const savedVal = getStaffBaseInitialLeaveDays(staffToEdit, 20);
     setRegInitialLeaveDays(String(savedVal));
 
     let leaveStartVal = staffToEdit.leave_start_date || staffToEdit.leaveStartDate || '';
@@ -832,15 +823,16 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
     const leaveReferenceDate = new Date(activeYear, activeFiscalYear === activeYear ? 3 : 0, 1);
     (filteredStaff || []).forEach(staff => {
       if (!staff) return;
-      const staffPos = staff.position || staff.role || '';
 
-      const autoGrant = calculateAutoGrantedLeaveDays(staff, allCalendarData, leaveReferenceDate);
-      const remLeaveHours = calculateRemainingLeaveHours(autoGrant.totalDays, allCalendarData, staff, staffPos, leaveReferenceDate);
-      const remLeaveText = formatRemainingLeave(remLeaveHours, staffPos);
+      const summary = calculateLeaveSummaryForPeriod(staff, allCalendarData, leaveReferenceDate);
       const mStatus = calculateMandatoryLeaveStatus(staff, allCalendarData, leaveReferenceDate);
-      const grantBreakdownText = formatAutoGrantBreakdown(autoGrant);
 
-      map.set(String(staff.id), { remLeaveText, mStatus, autoGrant, grantBreakdownText });
+      map.set(String(staff.id), {
+        remLeaveText: summary.remainingText,
+        mStatus,
+        autoGrant: summary.autoGrant,
+        grantBreakdownText: summary.grantBreakdownText,
+      });
     });
     return map;
   }, [filteredStaff, allCalendarData, activeYear, activeFiscalYear]);
@@ -911,7 +903,24 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <View>
             <ThemeText variant="h1">職員一覧</ThemeText>
-            <ThemeText variant="caption">職員の出勤状況・管理</ThemeText>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+              <ThemeText variant="caption" color={COLORS.textSecondary}>対象期間:</ThemeText>
+              <TouchableOpacity
+                onPress={() => setActiveDate && setActiveDate(new Date(activeYear, activeMonthNum - 2, 1))}
+                style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.06)' }}
+              >
+                <ChevronLeft size={14} color="#38bdf8" />
+              </TouchableOpacity>
+              <ThemeText variant="caption" bold color="#38bdf8">
+                {activeYear}年{activeMonthNum}月
+              </ThemeText>
+              <TouchableOpacity
+                onPress={() => setActiveDate && setActiveDate(new Date(activeYear, activeMonthNum, 1))}
+                style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(255,255,255,0.06)' }}
+              >
+                <ChevronRight size={14} color="#38bdf8" />
+              </TouchableOpacity>
+            </View>
           </View>
           <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
             {isAdminAuthenticated && (
@@ -1041,13 +1050,15 @@ export const StaffScreen: React.FC<StaffScreenProps> = (props) => {
                     <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>平日</ThemeText><ThemeText bold>{stats?.workDays || 0}日</ThemeText></View>
                     <View style={styles.statBox}><ThemeText variant="caption" color={COLORS.textSecondary}>休出</ThemeText><ThemeText bold color="#f87171">{stats?.holidayWorkDays || 0}日</ThemeText></View>
                     <View style={styles.statBox}>
-                      <ThemeText variant="caption" color={COLORS.textSecondary}>残年休</ThemeText>
+                      <ThemeText variant="caption" color={COLORS.textSecondary}>
+                        残年休({cardData?.autoGrant ? `${cardData.autoGrant.periodStartYear}${cardData.autoGrant.isFiscalYear ? '年度' : '年'}` : `${activeYear}年`})
+                      </ThemeText>
                       <ThemeText bold color="#38bdf8">
                         {cardData?.remLeaveText || '0.0日'}
                       </ThemeText>
                       {cardData?.autoGrant && (
                         <ThemeText variant="caption" color={COLORS.textSecondary} style={{ fontSize: 9, marginTop: 2, textAlign: 'center' }} numberOfLines={1}>
-                          付与{cardData.autoGrant.totalDays}日 ({cardData.grantBreakdownText})
+                          {cardData.autoGrant.periodStartYear}付与{cardData.autoGrant.totalDays}日 ({cardData.grantBreakdownText})
                         </ThemeText>
                       )}
                     </View>

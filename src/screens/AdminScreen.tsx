@@ -40,6 +40,7 @@ import {
   calculateMandatoryLeaveStatus, 
   calculateAnnualLeaveRate,
   calculateAutoGrantedLeaveDays,
+  calculateLeaveSummaryForPeriod,
   formatAutoGrantBreakdown,
   calculateAllStaffMonthlyNonWorkingHours,
   calculateStaffMonthlyNonWorkingHours,
@@ -232,16 +233,17 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         const staffPos = s?.position || s?.role || '';
         const isFiscal = isFiscalYearLeaveStaff(s, staffPos);
         const periodRange = getLeavePeriodRange(isFiscal, leaveRefDate);
-        // 自動付与（年20日＋前年度繰越・端数切り捨て／上限40日）で当期付与日数を算出
-        const autoGrant = calculateAutoGrantedLeaveDays(s, allCalendarData, leaveRefDate);
+        // 単一の真実のソース（calculateLeaveSummaryForPeriod）で付与・残年休・翌期繰越を一括算出
+        const summary = calculateLeaveSummaryForPeriod(s, allCalendarData, leaveRefDate);
+        const autoGrant = summary.autoGrant;
         const grantDays = autoGrant.totalDays;
-        const grantBreakdownText = formatAutoGrantBreakdown(autoGrant);
+        const grantBreakdownText = summary.grantBreakdownText;
         const hoursPerDay = autoGrant.hoursPerDay;
         
         // 正職員: 1月1日〜12月31日（暦年）、会計年度職員: 4月1日〜翌3月31日（年度）の残年休計算
-        const remLeaveHours = calculateRemainingLeaveHours(grantDays, allCalendarData, s, staffPos, leaveRefDate);
+        const remLeaveHours = summary.remainingHours;
         const remLeaveDays = Math.round((remLeaveHours / hoursPerDay) * 10) / 10;
-        const formattedRemStr = formatRemainingLeave(remLeaveHours, staffPos);
+        const formattedRemStr = summary.remainingText;
 
         // 取得日数（Used Days = 付与日数 - 残年休）
         const rawUsedDays = Math.max(0, grantDays - (remLeaveHours / hoursPerDay));
@@ -275,7 +277,8 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
         const formattedGrantDays = grantDays % 1 === 0 ? grantDays.toFixed(0) : grantDays.toFixed(1);
         const formattedRemDays = remLeaveDays % 1 === 0 ? remLeaveDays.toFixed(0) : remLeaveDays.toFixed(1);
 
-        const displayText = `取得 ${formattedUsedDays}日 / 付与 ${formattedGrantDays}日（${grantBreakdownText}）｜残 ${formattedRemDays}日 (${formattedRemStr})`;
+        const periodYearTag = `${autoGrant.periodStartYear}${isFiscal ? '年度' : '年'}`;
+        const displayText = `[${periodYearTag}] 取得 ${formattedUsedDays}日 / 付与 ${formattedGrantDays}日（${grantBreakdownText}）｜残 ${formattedRemDays}日 (${formattedRemStr})`;
 
         return {
           staff: s,
