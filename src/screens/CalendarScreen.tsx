@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { StyleSheet, View, SafeAreaView, ScrollView, TouchableOpacity, Modal, Alert, ActivityIndicator, Platform, TextInput } from 'react-native';
 import { ThemeText } from '../components/ThemeText';
 import { ThemeCard } from '../components/ThemeCard';
 import { COLORS, SPACING, BORDER_RADIUS } from '../theme/theme';
-import { ChevronLeft, ChevronRight, Users, Shield, UserMinus, XCircle, Check, LogOut, Edit3, Trash2, Move, Copy, Calendar as CalendarIcon, ArrowRight } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Users, Shield, UserMinus, XCircle, Check, LogOut, Edit3, Trash2, Move, Copy, Calendar as CalendarIcon, ArrowRight, RotateCcw, X } from 'lucide-react-native';
 import { getDayType, formatDate, getDateStr, normalizeName } from '../utils/dateUtils';
-import { isHiddenBeforeHireOnDate } from '../utils/staffUtils';
+import { isHiddenBeforeHireOnDate, isDateBeforeHire, getStaffHireDate, formatHireDateSlash } from '../utils/staffUtils';
 import { cloudStorage, markLocalMutation } from '../utils/cloudStorage';
 import { supabase } from '../utils/supabase';
 import { recordAuditLog } from '../utils/auditLogger';
@@ -14,7 +14,124 @@ import {
   createScheduleIndex,
   resolveStaffDaySchedule,
   normalizeScheduleStaffKey,
+  getRelatedDatesForRequest,
+  parseLocalDate,
 } from '../utils/scheduleResolver';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const generateSafeUuid = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
+const ensureValidUuid = (rawId?: string | null): string => {
+  const clean = String(rawId || '').trim();
+  return UUID_REGEX.test(clean) ? clean : generateSafeUuid();
+};
+
+const formatShortMonthDay = (dateStr: string): string => {
+  if (!dateStr) return '';
+  const parts = String(dateStr).split('T')[0].split('-');
+  if (parts.length !== 3) return dateStr;
+  return `${parseInt(parts[1], 10)}/${parseInt(parts[2], 10)}`;
+};
+
+const formatShiftDisplayType = (item: any): string => {
+  if (!item) return 'シフト';
+  const type = String(item.type || '出勤').trim();
+  const customName = item.customType || item.details?.customType;
+  const tripName =
+    type === '出張'
+      ? (item.customTitle ||
+          item.customType ||
+          item.details?.customTitle ||
+          item.details?.customType ||
+          (item.details?.note &&
+          !['出張', '手動割当', '管理画面よりクイック変更', '管理画面より更新'].includes(item.details?.note)
+            ? item.details?.note
+            : ''))
+      : '';
+  const hours = item.hours ?? item.details?.duration ?? item.details?.hours ?? null;
+
+  if (type === 'カスタム' || (type !== '出張' && customName)) {
+    return `${customName || 'カスタム'}`;
+  }
+  if (type === '出張') {
+    const base = tripName || '出張';
+    return hours ? `${base}(${hours}h)` : base;
+  }
+  if ((type === '時間休' || type === '時間給' || type === '特休') && hours && Number(hours) > 0) {
+    return `${type}(${hours}h)`;
+  }
+  return type;
+};
+
+const toDbShiftRow = (row: any) => ({
+  id: ensureValidUuid(row.id),
+  staff_id: String(row.staff_id || row.staffId || '').trim(),
+  staff_name: row.staff_name || row.staffName || '',
+  date: String(row.date || '').split('T')[0],
+  type: row.type || '出勤',
+  status: row.status || 'approved',
+  is_manual: row.is_manual !== undefined ? !!row.is_manual : (row.isManual !== undefined ? !!row.isManual : true),
+  hours: row.hours ?? null,
+  details: row.details || {},
+});
+
+const toDbRequestRow = (row: any) => ({
+  id: ensureValidUuid(row.id),
+  staff_id: String(row.staff_id || row.staffId || '').trim(),
+  staff_name: row.staff_name || row.staffName || '',
+  date: String(row.date || '').split('T')[0],
+  type: row.type || '出勤',
+  status: row.status || 'approved',
+  reason: row.reason || '管理者による調整',
+  hours: row.hours ?? null,
+  details: row.details || {},
+  is_manual: row.is_manual !== undefined ? !!row.is_manual : (row.isManual !== undefined ? !!row.isManual : true),
+});
+
+interface DraggingShiftState {
+  itemObj: any;
+  fromDateStr: string;
+  staffId: string;
+  staffName: string;
+  chipKey: string;
+}
+
+interface UndoMovePayload {
+  staff: any;
+  staffId: string;
+  staffName: string;
+  fromDateStr: string;
+  toDateStr: string;
+  shiftType: string;
+  shiftLabel: string;
+  hours: number | null;
+  details: any;
+  customType?: string;
+  customTitle?: string;
+  isApprovedStaffRequest: boolean;
+  movedShiftId: string;
+  fromOverrideShiftId?: string;
+  prevFromShifts: any[];
+  prevFromRequests: any[];
+  prevToShifts: any[];
+  prevToRequests: any[];
+}
+
+interface CalendarToastState {
+  type: 'success' | 'error' | 'warning';
+  message: string;
+  undoPayload?: UndoMovePayload;
+}
 
 const getSeasonalTheme = (month: number) => {
   const themes: Record<number, { icon: string, color: string }> = {
@@ -92,6 +209,44 @@ export const CalendarScreen: React.FC<any> = ({
   const [targetCopyDate, setTargetCopyDate] = useState<string>('');
   const [copyTargetMonth, setCopyTargetMonth] = useState<Date>(currentDate);
   const [isProcessingShift, setIsProcessingShift] = useState<boolean>(false);
+
+  // --- ドラッグ＆ドロップ移動 & Undoトースト用 State / Ref (トップレベル配置厳守) ---
+  const [draggingShift, setDraggingShift] = useState<DraggingShiftState | null>(null);
+  const [dragOverDateStr, setDragOverDateStr] = useState<string | null>(null);
+  const [calendarToast, setCalendarToast] = useState<CalendarToastState | null>(null);
+  const [isUndoingMove, setIsUndoingMove] = useState<boolean>(false);
+  const toastTimerRef = useRef<any>(null);
+  const justDraggedAtRef = useRef<number>(0);
+
+  const showCalendarToast = useCallback((toast: CalendarToastState, durationMs: number = 7000) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setCalendarToast(toast);
+    if (durationMs > 0) {
+      toastTimerRef.current = setTimeout(() => {
+        setCalendarToast(null);
+        toastTimerRef.current = null;
+      }, durationMs);
+    }
+  }, []);
+
+  const dismissCalendarToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setCalendarToast(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const currentMonthKey = `${currentDate.getFullYear()}-${currentDate.getMonth()}`;
   const currentMonthPrefix = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
@@ -615,8 +770,13 @@ export const CalendarScreen: React.FC<any> = ({
     })();
   };
 
-  // --- 1. シフト移動処理 (楽観的UI更新 + バックグラウンド同期) ---
-  const handleMoveShift = async (item: any, fromDateStr: string, toDateStr: string) => {
+  // --- 1. シフト移動処理 (ドラッグ＆ドロップ・モーダル共通 / 楽観的UI更新 + 安全ガード + Undo対応) ---
+  const handleMoveShift = async (
+    item: any,
+    fromDateStr: string,
+    toDateStr: string,
+    options?: { source?: 'drag' | 'modal' }
+  ) => {
     if (!isAdmin) {
       Alert.alert('権限エラー', 'シフトの移動は管理者のみ可能です。');
       return;
@@ -625,21 +785,112 @@ export const CalendarScreen: React.FC<any> = ({
       return;
     }
 
-    const staff = staffList.find((s: any) => s.id === item.staff?.id || s.id === item.staffId || normalizeName(s.name) === normalizeName(item.staff?.name || item.staffName || item.name));
+    const staff = staffList.find(
+      (s: any) =>
+        s.id === item.staff?.id ||
+        s.id === item.staffId ||
+        normalizeName(s.name) === normalizeName(item.staff?.name || item.staffName || item.name)
+    );
     if (!staff || !staff.id) {
-      Alert.alert('エラー', '対象スタッフの情報を特定できませんでした。');
+      showCalendarToast({ type: 'error', message: '対象スタッフの情報を特定できませんでした。' }, 4500);
+      return;
+    }
+
+    // 1. 入職前ガード
+    if (isDateBeforeHire(staff, toDateStr)) {
+      const hireDate = getStaffHireDate(staff);
+      const msg = hireDate
+        ? `⛔ ${staff.name} さんは入職日（${formatHireDateSlash(hireDate)}）より前には移動できません`
+        : `⛔ ${staff.name} さんは入職前のため ${formatShortMonthDay(toDateStr)} へ移動できません`;
+      showCalendarToast({ type: 'error', message: msg }, 5000);
       return;
     }
 
     const cleanStaffId = String(staff.id).trim();
     const staffName = staff.name;
+    const normStaffName = normalize(staffName);
     const shiftType = item.type || '出勤';
-    const hours = item.hours || null;
-    const details = item.details || { note: '管理画面より日付移動' };
-    const nowIso = new Date().toISOString();
+    const customType = item.customType || item.details?.customType;
+    const customTitle = item.customTitle || item.rawItem?.customTitle || item.details?.customTitle;
+    const hours = item.hours ?? item.details?.duration ?? item.details?.hours ?? null;
+    const baseDetails = item.details ? { ...item.details } : { note: options?.source === 'drag' ? 'カレンダーよりドラッグ移動' : '管理画面より日付移動' };
+    const shiftLabel = formatShiftDisplayType({ ...item, type: shiftType, customType, customTitle, hours, details: baseDetails });
 
-    const newId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-    const newReq = {
+    const isMatchStaffOnDate = (rec: any, targetDate: string) => {
+      if (!rec || normalizeDate(rec.date) !== targetDate) return false;
+      const rStaffId = String(rec.staff_id || rec.staffId || rec.user_id || rec.userId || '').trim();
+      const rStaffName = normalize(rec.staff_name || rec.staffName || rec.name || '');
+      return (!!cleanStaffId && rStaffId === cleanStaffId) || (!!normStaffName && rStaffName === normStaffName);
+    };
+
+    const excludedStatusSet = new Set([
+      'pending', '申請中', 'rejected', '却下', 'deleted', '削除', 'removed',
+      'superseded', 'canceled', 'cancelled', 'キャンセル', '取り消し', '申請取消',
+    ]);
+
+    // 2. 承認済み申請（requests 由来）かどうかの判定
+    const sourceRecord = item.rawItem?.rawItem || item.rawItem || null;
+    const matchingSourceApprovedReqs = (requests || []).filter((r: any) => {
+      if (!r) return false;
+      const st = String(r.status || '').trim().toLowerCase();
+      if (excludedStatusSet.has(st)) return false;
+      const rStaffId = String(r.staff_id || r.staffId || r.user_id || r.userId || '').trim();
+      const rStaffName = normalize(r.staff_name || r.staffName || r.name || '');
+      if (!((!!cleanStaffId && rStaffId === cleanStaffId) || (!!normStaffName && rStaffName === normStaffName))) {
+        return false;
+      }
+      if (normalizeDate(r.date) === fromDateStr) return true;
+      return getRelatedDatesForRequest(r).includes(fromDateStr);
+    });
+
+    const isExpandedMultiDay =
+      sourceRecord?._scheduleSource === 'request_expanded' ||
+      matchingSourceApprovedReqs.some((r: any) =>
+        ['公休変更', '休日出勤変更', '休日出勤＋公休変更'].includes(String(r.type || '').trim())
+      );
+
+    const isApprovedStaffRequest =
+      isExpandedMultiDay ||
+      sourceRecord?._scheduleSource === 'request' ||
+      matchingSourceApprovedReqs.some(
+        (r: any) => !(r.is_manual === true || r.isManual === true || r.details?.isManual === true)
+      );
+
+    const fromDayType = getDayType(parseLocalDate(fromDateStr));
+    const fromDefaultType = fromDayType === 'weekday' ? '出勤' : '公休';
+
+    if (isApprovedStaffRequest && Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const okApproved = window.confirm(
+        `${staffName} さんの ${formatShortMonthDay(fromDateStr)} の「${shiftLabel}」は承認済み申請に紐づいています。\n` +
+          `${formatShortMonthDay(toDateStr)} へ移動すると、申請データの整合性を保ったまま shifts 側の手動確定（上書き）として反映します（元日は「${fromDefaultType}」で手動上書き）。\n\n移動してよろしいですか？`
+      );
+      if (!okApproved) return;
+    }
+
+    // 3. 移動先の重複・上書き確認
+    const existingTargetResolved = resolveStaffDaySchedule(staff, toDateStr, scheduleIndex);
+    const toDayType = getDayType(parseLocalDate(toDateStr));
+    const toDefaultType = toDayType === 'weekday' ? '出勤' : '公休';
+    const hasExistingTargetShift =
+      !!existingTargetResolved.record &&
+      (existingTargetResolved.type !== toDefaultType || existingTargetResolved.isManual);
+
+    if (hasExistingTargetShift) {
+      const existingLabel = formatShiftDisplayType(existingTargetResolved);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const okOverwrite = window.confirm(
+          `${staffName} さんの ${formatShortMonthDay(toDateStr)} には既に「${existingLabel}」が登録されています。\n` +
+            `「${shiftLabel}」で上書きして移動しますか？`
+        );
+        if (!okOverwrite) return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const newId = generateSafeUuid();
+    const fromOverrideShiftId = isApprovedStaffRequest ? generateSafeUuid() : undefined;
+
+    const newMovedShift = {
       id: newId,
       staff_id: cleanStaffId,
       staffId: cleanStaffId,
@@ -647,101 +898,189 @@ export const CalendarScreen: React.FC<any> = ({
       staffName: staffName,
       date: toDateStr,
       type: shiftType,
+      customType,
+      customTitle,
       status: 'approved',
       is_manual: true,
       isManual: true,
       hours: hours,
-      details: { ...details, isManual: true, movedFrom: fromDateStr, updatedAt: nowIso },
+      details: {
+        ...baseDetails,
+        ...(customType ? { customType } : {}),
+        ...(customTitle ? { customTitle } : {}),
+        isManual: true,
+        movedFrom: fromDateStr,
+        ...(isApprovedStaffRequest ? { overrideApprovedRequest: true } : {}),
+        updatedAt: nowIso,
+      },
       created_at: nowIso,
       updatedAt: nowIso,
     };
 
-    const prevRequestsSnap = requests;
+    const fromOverrideShift = fromOverrideShiftId
+      ? {
+          id: fromOverrideShiftId,
+          staff_id: cleanStaffId,
+          staffId: cleanStaffId,
+          staff_name: staffName,
+          staffName: staffName,
+          date: fromDateStr,
+          type: fromDefaultType,
+          status: 'approved',
+          is_manual: true,
+          isManual: true,
+          hours: null,
+          details: {
+            note: `${formatShortMonthDay(toDateStr)}へ移動による手動上書き`,
+            movedTo: toDateStr,
+            overrideApprovedRequest: true,
+            isManual: true,
+            updatedAt: nowIso,
+          },
+          created_at: nowIso,
+          updatedAt: nowIso,
+        }
+      : null;
+
+    // スナップショット保存（ロールバック & Undo 復元用）
+    const prevRequestsSnap = requests || [];
     const prevShiftsSnap = shifts || [];
-    const normStaffName = normalizeName(staffName);
+    const prevFromShifts = prevShiftsSnap.filter((s: any) => isMatchStaffOnDate(s, fromDateStr));
+    const prevFromManualRequests = prevRequestsSnap.filter(
+      (r: any) =>
+        isMatchStaffOnDate(r, fromDateStr) &&
+        (r.is_manual === true || r.isManual === true || r.details?.isManual === true)
+    );
+    const prevToShifts = prevShiftsSnap.filter((s: any) => isMatchStaffOnDate(s, toDateStr));
+    const prevToManualRequests = prevRequestsSnap.filter(
+      (r: any) =>
+        isMatchStaffOnDate(r, toDateStr) &&
+        (r.is_manual === true || r.isManual === true || r.details?.isManual === true)
+    );
+
+    const undoPayload: UndoMovePayload = {
+      staff,
+      staffId: cleanStaffId,
+      staffName,
+      fromDateStr,
+      toDateStr,
+      shiftType,
+      shiftLabel,
+      hours,
+      details: baseDetails,
+      customType,
+      customTitle,
+      isApprovedStaffRequest,
+      movedShiftId: newId,
+      fromOverrideShiftId,
+      prevFromShifts,
+      prevFromRequests: prevFromManualRequests,
+      prevToShifts,
+      prevToRequests: prevToManualRequests,
+    };
 
     markLocalMutation(5000);
 
-    // 1. 楽観的UI更新: モーダルを即閉じ、移動元削除＋移動先追加を即座に反映
+    // 4. 楽観的UI更新: モーダルを即閉じ、移動元と移動先のステートを即座に反映
     setSelectedShiftToEdit(null);
-    setRequests((prev: any[]) => {
-      const filtered = (prev || []).filter(r => {
-        if (!r) return false;
-        const rDate = normalizeDate(r.date);
-        if (rDate !== fromDateStr && rDate !== toDateStr) return true;
 
-        const rId = String(r.id || '');
-        const rStaffId = String(r.staff_id || r.staffId || '').trim();
-        const rStaffName = normalizeName(r.staff_name || r.staffName || r.name || '');
-
-        const isMatchId = item.requestId && rId === String(item.requestId);
-        const isMatchStaffId = cleanStaffId && rStaffId === cleanStaffId;
-        const isMatchName = normStaffName && rStaffName === normStaffName;
-
-        return !(isMatchId || isMatchStaffId || isMatchName);
-      });
-      return [...filtered, newReq];
-    });
-
-    if (removeLocalShifts && upsertLocalShifts) {
-      removeLocalShifts([{ id: item.requestId, staffId: cleanStaffId, staffName, date: fromDateStr }]);
-      upsertLocalShifts([newReq]);
-    } else if (setShifts) {
-      setShifts((prev: any[]) => {
-        const filtered = (prev || []).filter(s => {
-          if (!s) return false;
-          const sDate = normalizeDate(s.date);
-          if (sDate !== fromDateStr && sDate !== toDateStr) return true;
-          const sStaffId = String(s.staff_id || s.staffId || '').trim();
-          const sStaffName = normalizeName(s.staff_name || s.staffName || '');
-          return !(sStaffId === cleanStaffId || sStaffName === normStaffName);
+    if (isApprovedStaffRequest) {
+      // 承認済み申請由来: requests の原本は壊さず、shifts 側で手動オーバーライド（Rank 3）を適用
+      const shiftsToUpsert = fromOverrideShift ? [fromOverrideShift, newMovedShift] : [newMovedShift];
+      if (upsertLocalShifts) {
+        upsertLocalShifts(shiftsToUpsert);
+      } else if (setShifts) {
+        setShifts((prev: any[]) => {
+          const filtered = (prev || []).filter(
+            (s) => !isMatchStaffOnDate(s, fromDateStr) && !isMatchStaffOnDate(s, toDateStr)
+          );
+          return [...filtered, ...shiftsToUpsert];
         });
-        return [...filtered, newReq];
+      }
+    } else {
+      // 通常シフト: 移動元を削除して移動先へ is_manual: true で配置
+      setRequests((prev: any[]) => {
+        const filtered = (prev || []).filter((r) => {
+          if (!r) return false;
+          const rDate = normalizeDate(r.date);
+          if (rDate !== fromDateStr && rDate !== toDateStr) return true;
+          const isManualReq = r.is_manual === true || r.isManual === true || r.details?.isManual === true;
+          if (!isManualReq) return true; // スタッフ申請レコードは保全
+          const rId = String(r.id || '');
+          const isMatchId = item.requestId && rId === String(item.requestId);
+          return !(isMatchId || isMatchStaffOnDate(r, rDate));
+        });
+        return [...filtered, newMovedShift];
       });
+
+      if (removeLocalShifts && upsertLocalShifts) {
+        removeLocalShifts([{ id: item.requestId, staffId: cleanStaffId, staffName, date: fromDateStr }]);
+        upsertLocalShifts([newMovedShift]);
+      } else if (setShifts) {
+        setShifts((prev: any[]) => {
+          const filtered = (prev || []).filter(
+            (s) => !isMatchStaffOnDate(s, fromDateStr) && !isMatchStaffOnDate(s, toDateStr)
+          );
+          return [...filtered, newMovedShift];
+        });
+      }
     }
 
-    // 2. バックグラウンドでDB更新＆監査ログ記録（フルリフェッチ廃止・失敗時のみロールバック）
+    // Undo トーストを即時表示
+    showCalendarToast(
+      {
+        type: 'success',
+        message: `✅ ${staffName} の ${shiftLabel} を ${formatShortMonthDay(fromDateStr)} → ${formatShortMonthDay(toDateStr)} へ移動しました`,
+        undoPayload,
+      },
+      8000
+    );
+
+    // 5. バックグラウンドでDB更新＆監査ログ記録（失敗時のみロールバック）
     (async () => {
       try {
-        const deleteTasks: Promise<any>[] = [
-          Promise.resolve(supabase.from('shifts').delete().eq('staff_id', cleanStaffId).eq('date', fromDateStr)),
-          Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', fromDateStr)),
-          Promise.resolve(supabase.from('requests').delete().eq('staff_id', cleanStaffId).eq('date', fromDateStr)),
-          Promise.resolve(supabase.from('requests').delete().eq('staff_name', staffName).eq('date', fromDateStr)),
-        ];
-        if (item.requestId && !String(item.requestId).startsWith('auto-')) {
-          deleteTasks.push(Promise.resolve(supabase.from('requests').delete().eq('id', item.requestId)));
-        }
-        await Promise.all(deleteTasks);
+        if (isApprovedStaffRequest) {
+          // 移動元・移動先の既存 shifts を整理してから手動オーバーライドを upsert（requests は保全）
+          await Promise.all([
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_id', cleanStaffId).eq('date', fromDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', fromDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_id', cleanStaffId).eq('date', toDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', toDateStr)),
+          ]);
+          const rowsToUpsert = fromOverrideShift
+            ? [toDbShiftRow(fromOverrideShift), toDbShiftRow(newMovedShift)]
+            : [toDbShiftRow(newMovedShift)];
+          const { error: sErr } = await supabase.from('shifts').upsert(rowsToUpsert);
+          markLocalMutation(5000);
+          if (sErr) throw sErr;
+        } else {
+          // 通常シフト: 移動元と移動先の既存 shifts / 手動 requests を整理してから移動先へ upsert
+          const deleteTasks: Promise<any>[] = [
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_id', cleanStaffId).eq('date', fromDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', fromDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_id', cleanStaffId).eq('date', toDateStr)),
+            Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', toDateStr)),
+          ];
+          // 移動元・移動先の手動 requests のみ削除（スタッフ申請レコードは保全）
+          const manualReqIdsToDelete = [...prevFromManualRequests, ...prevToManualRequests]
+            .map((r: any) => String(r?.id || '').trim())
+            .filter((id) => id && !id.startsWith('auto-'));
+          for (const reqId of Array.from(new Set(manualReqIdsToDelete))) {
+            deleteTasks.push(Promise.resolve(supabase.from('requests').delete().eq('id', reqId)));
+          }
+          await Promise.all(deleteTasks);
 
-        const [{ error: sErr }, { error: rErr }] = await Promise.all([
-          supabase.from('shifts').upsert({
-            id: newId,
-            staff_id: cleanStaffId,
-            staff_name: staffName,
-            date: toDateStr,
-            type: shiftType,
-            status: 'approved',
-            is_manual: true,
-            hours: hours,
-            details: newReq.details,
-          }),
-          supabase.from('requests').upsert({
-            id: newId,
-            staff_id: cleanStaffId,
-            staff_name: staffName,
-            date: toDateStr,
-            type: shiftType,
-            status: 'approved',
-            reason: '管理画面より日付移動',
-            hours: hours,
-            details: newReq.details,
-            is_manual: true,
-          }),
-        ]);
-        markLocalMutation(5000);
-        if (sErr) throw sErr;
-        if (rErr) console.warn('Requests sync warning:', rErr.message);
+          const [{ error: sErr }, { error: rErr }] = await Promise.all([
+            supabase.from('shifts').upsert(toDbShiftRow(newMovedShift)),
+            supabase.from('requests').upsert({
+              ...toDbRequestRow(newMovedShift),
+              reason: options?.source === 'drag' ? 'カレンダーよりドラッグ移動' : '管理画面より日付移動',
+            }),
+          ]);
+          markLocalMutation(5000);
+          if (sErr) throw sErr;
+          if (rErr) console.warn('Requests sync warning:', rErr.message);
+        }
 
         await recordAuditLog({
           operatorId: profile?.id,
@@ -750,15 +1089,198 @@ export const CalendarScreen: React.FC<any> = ({
           targetStaffName: staffName,
           actionType: 'SHIFT_MOVE',
           targetDate: toDateStr,
-          details: `${staffName}さんのシフトを ${fromDateStr} から ${toDateStr} へ移動しました（${shiftType}${hours ? ` ${hours}h` : ''}）`,
+          details: `${staffName}さんのシフトを ${fromDateStr} から ${toDateStr} へ移動しました（${shiftLabel}${isApprovedStaffRequest ? ' / 承認済み申請手動上書き' : ''}）`,
           beforeData: { date: fromDateStr, type: shiftType, hours },
-          afterData: newReq,
+          afterData: newMovedShift,
         });
       } catch (err: any) {
         console.error('❌ [handleMoveShift] Error during move (rolling back):', err);
         setRequests(prevRequestsSnap);
         if (setShifts) setShifts(prevShiftsSnap);
-        Alert.alert('エラー', 'シフトの移動に失敗したため元に戻しました: ' + (err.message || '不明なエラー'));
+        showCalendarToast(
+          {
+            type: 'error',
+            message: `❌ シフトの移動保存に失敗したため元に戻しました: ${err?.message || '不明なエラー'}`,
+          },
+          5500
+        );
+      }
+    })();
+  };
+
+  // --- 1-1. 直前の移動を「元に戻す（Undo）」処理 ---
+  const handleUndoMove = async (payload: UndoMovePayload) => {
+    if (!isAdmin || !payload || isUndoingMove) return;
+    setIsUndoingMove(true);
+
+    const {
+      staffId,
+      staffName,
+      fromDateStr,
+      toDateStr,
+      shiftType,
+      shiftLabel,
+      hours,
+      details,
+      customType,
+      customTitle,
+      isApprovedStaffRequest,
+      movedShiftId,
+      fromOverrideShiftId,
+      prevFromShifts,
+      prevFromRequests,
+      prevToShifts,
+      prevToRequests,
+    } = payload;
+
+    const normStaffName = normalize(staffName);
+    const isMatchStaffOnDate = (rec: any, targetDate: string) => {
+      if (!rec || normalizeDate(rec.date) !== targetDate) return false;
+      const rStaffId = String(rec.staff_id || rec.staffId || rec.user_id || rec.userId || '').trim();
+      const rStaffName = normalize(rec.staff_name || rec.staffName || rec.name || '');
+      return (!!staffId && rStaffId === staffId) || (!!normStaffName && rStaffName === normStaffName);
+    };
+
+    const prevRequestsSnap = requests || [];
+    const prevShiftsSnap = shifts || [];
+    const nowIso = new Date().toISOString();
+
+    // 移動元に元のレコードが存在しなかった場合のフォールバック復元行
+    const fallbackRestoredFromShift = {
+      id: generateSafeUuid(),
+      staff_id: staffId,
+      staffId,
+      staff_name: staffName,
+      staffName,
+      date: fromDateStr,
+      type: shiftType,
+      customType,
+      customTitle,
+      status: 'approved',
+      is_manual: true,
+      isManual: true,
+      hours,
+      details: { ...details, isManual: true, restoredByUndo: true, updatedAt: nowIso },
+      created_at: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const rawShiftsToRestore = isApprovedStaffRequest
+      ? [...prevFromShifts, ...prevToShifts]
+      : [...(prevFromShifts.length > 0 ? prevFromShifts : [fallbackRestoredFromShift]), ...prevToShifts];
+
+    const normalizedRestoreShifts = rawShiftsToRestore.map((row: any) => {
+      const safeId = ensureValidUuid(row.id);
+      return { ...row, id: safeId };
+    });
+
+    const rawRequestsToRestore = isApprovedStaffRequest ? [] : [...prevFromRequests, ...prevToRequests];
+    const normalizedRestoreRequests = rawRequestsToRestore.map((row: any) => {
+      const safeId = ensureValidUuid(row.id);
+      return { ...row, id: safeId };
+    });
+
+    markLocalMutation(5000);
+
+    // 1. 楽観的UI更新: 即座に元の配置へ戻す
+    if (removeLocalShifts && upsertLocalShifts) {
+      removeLocalShifts([
+        { id: movedShiftId, staffId, staffName, date: toDateStr },
+        { id: fromOverrideShiftId, staffId, staffName, date: fromDateStr },
+      ]);
+      if (normalizedRestoreShifts.length > 0) {
+        upsertLocalShifts(normalizedRestoreShifts);
+      }
+    } else if (setShifts) {
+      setShifts((prev: any[]) => {
+        const filtered = (prev || []).filter(
+          (s) => !isMatchStaffOnDate(s, toDateStr) && !isMatchStaffOnDate(s, fromDateStr)
+        );
+        return [...filtered, ...normalizedRestoreShifts];
+      });
+    }
+
+    if (!isApprovedStaffRequest) {
+      setRequests((prev: any[]) => {
+        const filtered = (prev || []).filter((r) => {
+          if (!r) return false;
+          if (String(r.id || '') === movedShiftId) return false;
+          const rDate = normalizeDate(r.date);
+          if (rDate !== toDateStr && rDate !== fromDateStr) return true;
+          const isManualReq = r.is_manual === true || r.isManual === true || r.details?.isManual === true;
+          if (!isManualReq) return true;
+          return !isMatchStaffOnDate(r, rDate);
+        });
+        return [...filtered, ...normalizedRestoreRequests];
+      });
+    }
+
+    showCalendarToast(
+      {
+        type: 'success',
+        message: `↩️ ${staffName} の ${shiftLabel} を ${formatShortMonthDay(toDateStr)} → ${formatShortMonthDay(fromDateStr)} へ戻しました`,
+      },
+      4500
+    );
+
+    // 2. バックグラウンドでDB復元
+    (async () => {
+      try {
+        const deleteTasks: Promise<any>[] = [
+          Promise.resolve(supabase.from('shifts').delete().eq('staff_id', staffId).eq('date', toDateStr)),
+          Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', toDateStr)),
+          Promise.resolve(supabase.from('shifts').delete().eq('staff_id', staffId).eq('date', fromDateStr)),
+          Promise.resolve(supabase.from('shifts').delete().eq('staff_name', staffName).eq('date', fromDateStr)),
+        ];
+        if (!isApprovedStaffRequest) {
+          deleteTasks.push(Promise.resolve(supabase.from('requests').delete().eq('id', movedShiftId)));
+        }
+        await Promise.all(deleteTasks);
+
+        const upsertTasks: Promise<any>[] = [];
+        const dbShiftsToRestore = normalizedRestoreShifts.map(toDbShiftRow);
+        if (dbShiftsToRestore.length > 0) {
+          upsertTasks.push(Promise.resolve(supabase.from('shifts').upsert(dbShiftsToRestore)));
+        }
+        if (!isApprovedStaffRequest) {
+          const dbReqsToRestore = normalizedRestoreRequests.map(toDbRequestRow);
+          if (dbReqsToRestore.length > 0) {
+            upsertTasks.push(Promise.resolve(supabase.from('requests').upsert(dbReqsToRestore)));
+          }
+        }
+
+        if (upsertTasks.length > 0) {
+          const results = await Promise.all(upsertTasks);
+          const firstErr = results.find((res: any) => res?.error)?.error;
+          if (firstErr) throw firstErr;
+        }
+
+        markLocalMutation(5000);
+
+        await recordAuditLog({
+          operatorId: profile?.id,
+          operatorName: profile?.name || '管理者',
+          targetStaffId: staffId,
+          targetStaffName: staffName,
+          actionType: 'SHIFT_MOVE',
+          targetDate: fromDateStr,
+          details: `${staffName}さんのシフト移動を取り消し、${toDateStr} から ${fromDateStr} へ戻しました（${shiftLabel} / Undo）`,
+          beforeData: { date: toDateStr, type: shiftType, hours },
+          afterData: { date: fromDateStr, type: shiftType, hours },
+        });
+      } catch (err: any) {
+        console.error('❌ [handleUndoMove] Error during undo (rolling back):', err);
+        setRequests(prevRequestsSnap);
+        if (setShifts) setShifts(prevShiftsSnap);
+        showCalendarToast(
+          {
+            type: 'error',
+            message: `❌ 元に戻す処理に失敗しました: ${err?.message || '不明なエラー'}`,
+          },
+          5500
+        );
+      } finally {
+        setIsUndoingMove(false);
       }
     })();
   };
@@ -1373,17 +1895,27 @@ export const CalendarScreen: React.FC<any> = ({
 
       const isUnderLimit = workingCount < limit;
       const cellDateStr = d ? normalizeDate(getDateStr(d)) : '';
+      const isWebAdminDragEnabled = Platform.OS === 'web' && isAdmin && !!day;
+      const isDropHighlighted =
+        isWebAdminDragEnabled &&
+        !!draggingShift &&
+        dragOverDateStr === cellDateStr &&
+        draggingShift.fromDateStr !== cellDateStr;
+      const isBeforeHireDropTarget =
+        isDropHighlighted && !!draggingShift?.itemObj?.staff && isDateBeforeHire(draggingShift.itemObj.staff, cellDateStr);
 
-      cells.push(
+      const cellContent = (
         <TouchableOpacity 
-          key={`day-${i}`} 
+          key={isWebAdminDragEnabled ? undefined : `day-${i}`} 
           style={[
             styles.dayCell, 
             isSelected && styles.selectedDay, 
             isToday && !isSelected && styles.todayCell,
             (!isSelected && !isToday && !!day && isUnderLimit) ? { backgroundColor: 'rgba(59, 130, 246, 0.05)', borderRadius: BORDER_RADIUS.sm } : null,
+            isDropHighlighted && (isBeforeHireDropTarget ? styles.dropTargetBlockedCell : styles.dropTargetCell),
           ]}
           onPress={() => {
+            if (Date.now() - justDraggedAtRef.current < 200) return;
             if (day) {
               const targetD = new Date(currentDate.getFullYear(), currentDate.getMonth(), day);
               setSelectedDate(targetD);
@@ -1428,6 +1960,105 @@ export const CalendarScreen: React.FC<any> = ({
                       <>
                         {displayList.slice(0, 3).map((itemObj, idx) => {
                           const isCustom = itemObj.type === 'カスタム' || itemObj.type === '特別出勤' || !!itemObj.customType || !!itemObj.details?.customType;
+                          const chipKey = `${cellDateStr}_${itemObj.staff?.id || itemObj.name}_${itemObj.type}_${idx}`;
+                          const isDraggingThis = draggingShift?.chipKey === chipKey;
+                          const badgeBgColor = itemObj.isException
+                            ? 'rgba(245, 158, 11, 0.15)'
+                            : isCustom
+                              ? 'rgba(56, 189, 248, 0.12)'
+                              : (dayType === 'weekday'
+                                  ? 'rgba(239, 68, 68, 0.12)'
+                                  : 'rgba(56, 189, 248, 0.12)');
+                          const badgeTextColor = itemObj.isException
+                            ? COLORS.accent
+                            : isCustom
+                              ? '#38bdf8'
+                              : (dayType === 'weekday' ? '#ef4444' : '#38bdf8');
+
+                          const badgeLabelNode = (
+                            <ThemeText 
+                              style={[
+                                styles.holidayWorkerName, 
+                                itemObj.isException 
+                                  ? { color: badgeTextColor, fontWeight: 'bold' } 
+                                  : { color: badgeTextColor }
+                              ]} 
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                            >
+                              {itemObj.name}{itemObj.label}
+                            </ThemeText>
+                          );
+
+                          if (isWebAdminDragEnabled && itemObj.type !== '入職前') {
+                            return (
+                              <div
+                                key={idx}
+                                draggable={true}
+                                title={`${itemObj.name}（${formatShiftDisplayType(itemObj)}）: ドラッグで別日へ移動 / クリックで編集`}
+                                style={{
+                                  width: '98%',
+                                  paddingTop: 2,
+                                  paddingBottom: 2,
+                                  paddingLeft: 3,
+                                  paddingRight: 3,
+                                  borderRadius: 4,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  boxSizing: 'border-box',
+                                  backgroundColor: badgeBgColor,
+                                  border: isDraggingThis
+                                    ? '1px dashed #22d3ee'
+                                    : itemObj.isException
+                                      ? `0.5px solid ${COLORS.accent}`
+                                      : 'none',
+                                  opacity: isDraggingThis ? 0.45 : 1,
+                                  cursor: isDraggingThis ? 'grabbing' : 'grab',
+                                  userSelect: 'none',
+                                  transition: 'opacity 0.15s ease',
+                                }}
+                                onDragStart={(e) => {
+                                  e.stopPropagation();
+                                  if (e.dataTransfer) {
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    try {
+                                      e.dataTransfer.setData(
+                                        'text/plain',
+                                        JSON.stringify({
+                                          staffId: itemObj.staff?.id || '',
+                                          staffName: itemObj.name,
+                                          fromDateStr: cellDateStr,
+                                          type: itemObj.type,
+                                        })
+                                      );
+                                    } catch {}
+                                  }
+                                  setDraggingShift({
+                                    itemObj,
+                                    fromDateStr: cellDateStr,
+                                    staffId: String(itemObj.staff?.id || '').trim(),
+                                    staffName: itemObj.name,
+                                    chipKey,
+                                  });
+                                }}
+                                onDragEnd={(e) => {
+                                  e.stopPropagation();
+                                  justDraggedAtRef.current = Date.now();
+                                  setDraggingShift(null);
+                                  setDragOverDateStr(null);
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (Date.now() - justDraggedAtRef.current < 200) return;
+                                  openQuickEditModal(itemObj, cellDateStr);
+                                }}
+                              >
+                                {badgeLabelNode}
+                              </div>
+                            );
+                          }
+
                           return (
                             <TouchableOpacity
                               key={idx}
@@ -1435,12 +2066,8 @@ export const CalendarScreen: React.FC<any> = ({
                               style={[
                                 styles.badgeItem,
                                 itemObj.isException 
-                                  ? { backgroundColor: 'rgba(245, 158, 11, 0.15)', borderColor: COLORS.accent, borderWidth: 0.5 }
-                                  : isCustom
-                                    ? { backgroundColor: 'rgba(56, 189, 248, 0.12)' }
-                                    : (dayType === 'weekday' 
-                                        ? { backgroundColor: 'rgba(239, 68, 68, 0.12)' }
-                                        : { backgroundColor: 'rgba(56, 189, 248, 0.12)' }),
+                                  ? { backgroundColor: badgeBgColor, borderColor: COLORS.accent, borderWidth: 0.5 }
+                                  : { backgroundColor: badgeBgColor },
                                 !isAdmin && { cursor: 'default' } as any
                               ]}
                               onPress={(e) => {
@@ -1450,20 +2077,7 @@ export const CalendarScreen: React.FC<any> = ({
                                 }
                               }}
                             >
-                              <ThemeText 
-                                style={[
-                                  styles.holidayWorkerName, 
-                                  itemObj.isException 
-                                    ? { color: COLORS.accent, fontWeight: 'bold' } 
-                                    : isCustom
-                                      ? { color: '#38bdf8' }
-                                      : (dayType === 'weekday' ? { color: '#ef4444' } : { color: '#38bdf8' })
-                                ]} 
-                                numberOfLines={1}
-                                adjustsFontSizeToFit
-                              >
-                                {itemObj.name}{itemObj.label}
-                              </ThemeText>
+                              {badgeLabelNode}
                             </TouchableOpacity>
                           );
                         })}
@@ -1483,6 +2097,55 @@ export const CalendarScreen: React.FC<any> = ({
           )}
         </TouchableOpacity>
       );
+
+      if (isWebAdminDragEnabled) {
+        cells.push(
+          <div
+            key={`day-${i}`}
+            style={{
+              flex: 1,
+              display: 'flex',
+              flexDirection: 'column',
+              minWidth: 0,
+              height: '100%',
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer) {
+                e.dataTransfer.dropEffect = draggingShift?.fromDateStr === cellDateStr ? 'none' : 'move';
+              }
+              if (draggingShift && draggingShift.fromDateStr !== cellDateStr && dragOverDateStr !== cellDateStr) {
+                setDragOverDateStr(cellDateStr);
+              }
+            }}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              if (draggingShift && draggingShift.fromDateStr !== cellDateStr) {
+                setDragOverDateStr(cellDateStr);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setDragOverDateStr((prev) => (prev === cellDateStr ? null : prev));
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setDragOverDateStr(null);
+              const activeDrag = draggingShift;
+              setDraggingShift(null);
+              justDraggedAtRef.current = Date.now();
+              if (!activeDrag || activeDrag.fromDateStr === cellDateStr) return;
+              handleMoveShift(activeDrag.itemObj, activeDrag.fromDateStr, cellDateStr, { source: 'drag' });
+            }}
+          >
+            {cellContent}
+          </div>
+        );
+      } else {
+        cells.push(cellContent);
+      }
     });
 
     if (cells.length > 0) {
@@ -2379,7 +3042,7 @@ export const CalendarScreen: React.FC<any> = ({
                   </TouchableOpacity>
                   <TouchableOpacity 
                     style={[styles.modalButton, styles.modalSubmitButton]} 
-                    onPress={() => handleMoveShift(selectedShiftToEdit, selectedShiftToEdit?.date, targetMoveDate)}
+                    onPress={() => handleMoveShift(selectedShiftToEdit, selectedShiftToEdit?.date, targetMoveDate, { source: 'modal' })}
                     disabled={isProcessingShift || !targetMoveDate || targetMoveDate === selectedShiftToEdit?.date}
                   >
                     {isProcessingShift ? <ActivityIndicator color="white" /> : (
@@ -2511,6 +3174,67 @@ export const CalendarScreen: React.FC<any> = ({
           </View>
         </View>
       </Modal>
+
+      {/* シフト移動 / Undo / 警告トースト */}
+      {calendarToast && (
+        <View
+          style={[
+            styles.toastWrapper,
+            Platform.OS === 'web' && ({ position: 'fixed' } as any),
+          ]}
+          pointerEvents="box-none"
+        >
+          <View
+            style={[
+              styles.toastContainer,
+              calendarToast.type === 'error'
+                ? styles.toastError
+                : calendarToast.type === 'warning'
+                  ? styles.toastWarning
+                  : styles.toastSuccess,
+            ]}
+          >
+            <ThemeText
+              variant="caption"
+              bold
+              style={[
+                styles.toastMessage,
+                {
+                  color:
+                    calendarToast.type === 'error'
+                      ? '#fca5a5'
+                      : calendarToast.type === 'warning'
+                        ? '#fde68a'
+                        : '#e2e8f0',
+                },
+              ]}
+            >
+              {calendarToast.message}
+            </ThemeText>
+            <View style={styles.toastActions}>
+              {calendarToast.undoPayload && (
+                <TouchableOpacity
+                  style={styles.toastUndoBtn}
+                  onPress={() => calendarToast.undoPayload && handleUndoMove(calendarToast.undoPayload)}
+                  disabled={isUndoingMove}
+                >
+                  <RotateCcw size={13} color="#22d3ee" />
+                  <ThemeText variant="caption" bold color="#22d3ee" style={{ marginLeft: 5, fontSize: 12 }}>
+                    元に戻す
+                  </ThemeText>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.toastCloseBtn}
+                onPress={dismissCalendarToast}
+                accessibilityLabel="閉じる"
+              >
+                <X size={15} color={COLORS.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
     </SafeAreaView>
   );
 };
@@ -2542,9 +3266,21 @@ const styles = StyleSheet.create({
   weekDayText: { flex: 1, textAlign: 'center', color: COLORS.textSecondary },
   calendarGrid: { borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.05)', width: '100%' },
   calendarRow: { flexDirection: 'row', height: 110, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.05)', width: '100%' },
-  dayCell: { flex: 1, padding: 3, alignItems: 'center', justifyContent: 'flex-start' },
+  dayCell: { flex: 1, width: '100%', padding: 3, alignItems: 'center', justifyContent: 'flex-start' },
   selectedDay: { backgroundColor: 'rgba(56, 189, 248, 0.12)', borderWidth: 2, borderColor: '#38bdf8', borderRadius: BORDER_RADIUS.md },
   todayCell: { backgroundColor: 'rgba(56, 189, 248, 0.05)', borderRadius: BORDER_RADIUS.md, borderWidth: 1, borderColor: 'rgba(56, 189, 248, 0.4)' },
+  dropTargetCell: {
+    backgroundColor: 'rgba(8, 51, 68, 0.45)',
+    borderWidth: 2,
+    borderColor: '#22d3ee',
+    borderRadius: BORDER_RADIUS.md,
+  },
+  dropTargetBlockedCell: {
+    backgroundColor: 'rgba(127, 29, 29, 0.35)',
+    borderWidth: 2,
+    borderColor: '#ef4444',
+    borderRadius: BORDER_RADIUS.md,
+  },
   cellHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', width: '100%', paddingHorizontal: 2, marginBottom: 2 },
   dayCount: { fontSize: 9.5, fontWeight: 'bold' },
   holidayWorkersBox: { width: '100%', marginTop: 2, paddingHorizontal: 1, alignItems: 'center', gap: 2 },
@@ -2585,4 +3321,63 @@ const styles = StyleSheet.create({
   typeChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   moveDateChip: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border, backgroundColor: 'rgba(255,255,255,0.03)', minWidth: 52, alignItems: 'center' },
   moveDateChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
+  toastWrapper: {
+    position: 'absolute',
+    bottom: 24,
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 9999,
+  },
+  toastContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    width: '100%',
+    maxWidth: 640,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(15, 23, 42, 0.96)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.4,
+    shadowRadius: 16,
+    elevation: 10,
+  },
+  toastSuccess: {
+    borderColor: 'rgba(34, 211, 238, 0.55)',
+  },
+  toastError: {
+    borderColor: 'rgba(239, 68, 68, 0.65)',
+  },
+  toastWarning: {
+    borderColor: 'rgba(245, 158, 11, 0.65)',
+  },
+  toastMessage: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  toastActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  toastUndoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(34, 211, 238, 0.6)',
+    backgroundColor: 'rgba(34, 211, 238, 0.14)',
+  },
+  toastCloseBtn: {
+    padding: 4,
+    borderRadius: 6,
+  },
 });
