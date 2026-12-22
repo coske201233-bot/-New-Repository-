@@ -43,6 +43,20 @@ const formatShortMonthDay = (dateStr: string): string => {
   return `${parseInt(parts[1], 10)}/${parseInt(parts[2], 10)}`;
 };
 
+const renderWebPortal = (node: React.ReactNode): React.ReactNode => {
+  if (Platform.OS === 'web' && typeof document !== 'undefined' && document.body) {
+    try {
+      const reactDom = require('react-dom');
+      if (reactDom && typeof reactDom.createPortal === 'function') {
+        return reactDom.createPortal(node, document.body);
+      }
+    } catch {
+      // フォールバック: 通常描画
+    }
+  }
+  return node;
+};
+
 const formatShiftDisplayType = (item: any): string => {
   if (!item) return 'シフト';
   const type = String(item.type || '出勤').trim();
@@ -3175,15 +3189,9 @@ export const CalendarScreen: React.FC<any> = ({
         </View>
       </Modal>
 
-      {/* シフト移動 / Undo / 警告トースト */}
-      {calendarToast && (
-        <View
-          style={[
-            styles.toastWrapper,
-            Platform.OS === 'web' && ({ position: 'fixed' } as any),
-          ]}
-          pointerEvents="box-none"
-        >
+      {/* シフト移動 / Undo / 警告トースト（下部タブバーより確実に上・最前面へ表示） */}
+      {calendarToast && (() => {
+        const toastCard = (
           <View
             style={[
               styles.toastContainer,
@@ -3217,6 +3225,7 @@ export const CalendarScreen: React.FC<any> = ({
                   style={styles.toastUndoBtn}
                   onPress={() => calendarToast.undoPayload && handleUndoMove(calendarToast.undoPayload)}
                   disabled={isUndoingMove}
+                  activeOpacity={0.75}
                 >
                   <RotateCcw size={13} color="#22d3ee" />
                   <ThemeText variant="caption" bold color="#22d3ee" style={{ marginLeft: 5, fontSize: 12 }}>
@@ -3228,13 +3237,41 @@ export const CalendarScreen: React.FC<any> = ({
                 style={styles.toastCloseBtn}
                 onPress={dismissCalendarToast}
                 accessibilityLabel="閉じる"
+                activeOpacity={0.75}
               >
-                <X size={15} color={COLORS.textSecondary} />
+                <X size={16} color={COLORS.textSecondary} />
               </TouchableOpacity>
             </View>
           </View>
-        </View>
-      )}
+        );
+
+        if (Platform.OS === 'web') {
+          return renderWebPortal(
+            <div
+              style={{
+                position: 'fixed',
+                bottom: 'calc(92px + env(safe-area-inset-bottom, 0px))',
+                left: 12,
+                right: 12,
+                zIndex: 9999,
+                display: 'flex',
+                justifyContent: 'center',
+                pointerEvents: 'none',
+              }}
+            >
+              <div style={{ pointerEvents: 'auto', width: '100%', maxWidth: 640 }}>
+                {toastCard}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <View style={styles.toastWrapper} pointerEvents="box-none">
+            {toastCard}
+          </View>
+        );
+      })()}
     </SafeAreaView>
   );
 };
@@ -3323,41 +3360,46 @@ const styles = StyleSheet.create({
   moveDateChipActive: { backgroundColor: COLORS.primary, borderColor: COLORS.primary },
   toastWrapper: {
     position: 'absolute',
-    bottom: 24,
-    left: 16,
-    right: 16,
+    bottom: 92,
+    left: 12,
+    right: 12,
     alignItems: 'center',
     zIndex: 9999,
+    elevation: 24,
   },
   toastContainer: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    rowGap: 8,
+    columnGap: 10,
     width: '100%',
     maxWidth: 640,
     paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     borderRadius: 14,
     borderWidth: 1.5,
-    backgroundColor: 'rgba(15, 23, 42, 0.96)',
+    backgroundColor: 'rgba(15, 23, 42, 0.97)',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.4,
-    shadowRadius: 16,
-    elevation: 10,
+    shadowOpacity: 0.45,
+    shadowRadius: 18,
+    elevation: 24,
   },
   toastSuccess: {
-    borderColor: 'rgba(34, 211, 238, 0.55)',
+    borderColor: 'rgba(34, 211, 238, 0.65)',
   },
   toastError: {
-    borderColor: 'rgba(239, 68, 68, 0.65)',
+    borderColor: 'rgba(239, 68, 68, 0.7)',
   },
   toastWarning: {
-    borderColor: 'rgba(245, 158, 11, 0.65)',
+    borderColor: 'rgba(245, 158, 11, 0.7)',
   },
   toastMessage: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 160,
     fontSize: 13,
     lineHeight: 19,
   },
@@ -3365,19 +3407,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
+    marginLeft: 'auto',
   },
   toastUndoBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 34,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(34, 211, 238, 0.6)',
-    backgroundColor: 'rgba(34, 211, 238, 0.14)',
+    borderColor: 'rgba(34, 211, 238, 0.65)',
+    backgroundColor: 'rgba(34, 211, 238, 0.16)',
+    flexShrink: 0,
   },
   toastCloseBtn: {
-    padding: 4,
-    borderRadius: 6,
+    minWidth: 32,
+    minHeight: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 8,
+    flexShrink: 0,
   },
 });
