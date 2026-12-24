@@ -52,6 +52,8 @@ export const STAFF_MAP = {
   leave_grant_overrides: 'leave_grant_overrides',
   rotationStartDate: 'rotation_start_date',
   rotation_start_date: 'rotation_start_date',
+  rotationEndDate: 'rotation_end_date',
+  rotation_end_date: 'rotation_end_date',
   nextPlacement: 'next_placement',
   next_placement: 'next_placement',
   pin: 'pin', 
@@ -555,6 +557,13 @@ export const cloudStorage = {
         } else {
           rotationStartDate = null;
         }
+        let rotationEndDate: string | null =
+          mapped.rotation_end_date || mapped.rotationEndDate || s.rotation_end_date || s.rotationEndDate || null;
+        if (typeof rotationEndDate === 'string' && rotationEndDate.trim()) {
+          rotationEndDate = rotationEndDate.trim().replace(/\//g, '-').slice(0, 10);
+        } else {
+          rotationEndDate = null;
+        }
         let nextPlacement: string | null =
           mapped.next_placement || mapped.nextPlacement || s.next_placement || s.nextPlacement || null;
         if (typeof nextPlacement === 'string' && nextPlacement.trim()) {
@@ -577,6 +586,22 @@ export const cloudStorage = {
             localStorage.removeItem(`rotation_start_date_${s.id}`);
             if (s.email) localStorage.removeItem(`rotation_start_date_${s.email}`);
             if (s.name) localStorage.removeItem(`rotation_start_date_${s.name}`);
+          }
+
+          if (rotationEndDate) {
+            localStorage.setItem(`rotation_end_date_${s.id}`, rotationEndDate);
+            if (s.email) localStorage.setItem(`rotation_end_date_${s.email}`, rotationEndDate);
+            if (s.name) localStorage.setItem(`rotation_end_date_${s.name}`, rotationEndDate);
+          } else if (s.rotation_end_date === undefined) {
+            const lsRotEnd =
+              localStorage.getItem(`rotation_end_date_${s.id}`) ||
+              (s.email ? localStorage.getItem(`rotation_end_date_${s.email}`) : null) ||
+              (s.name ? localStorage.getItem(`rotation_end_date_${s.name}`) : null);
+            if (lsRotEnd) rotationEndDate = lsRotEnd;
+          } else {
+            localStorage.removeItem(`rotation_end_date_${s.id}`);
+            if (s.email) localStorage.removeItem(`rotation_end_date_${s.email}`);
+            if (s.name) localStorage.removeItem(`rotation_end_date_${s.name}`);
           }
 
           if (nextPlacement) {
@@ -610,6 +635,8 @@ export const cloudStorage = {
           leaveGrantOverrides: grantOverrides,
           rotation_start_date: rotationStartDate,
           rotationStartDate: rotationStartDate,
+          rotation_end_date: rotationEndDate,
+          rotationEndDate: rotationEndDate,
           next_placement: nextPlacement,
           nextPlacement: nextPlacement,
           rotation_order: s.rotation_order ?? mapped.rotation_order ?? mapped.rotationOrder ?? null,
@@ -638,7 +665,7 @@ export const cloudStorage = {
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
       'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
       'leaveGrantOverrides', 'leave_grant_overrides',
-      'rotationStartDate', 'rotation_start_date', 'nextPlacement', 'next_placement',
+      'rotationStartDate', 'rotation_start_date', 'rotationEndDate', 'rotation_end_date', 'nextPlacement', 'next_placement',
       'rotationOrder', 'rotation_order'
     ];
     const filtered = staff.map(s => {
@@ -655,6 +682,7 @@ export const cloudStorage = {
         error.message?.includes('show_before_hire') ||
         error.message?.includes('leave_grant_overrides') ||
         error.message?.includes('rotation_start_date') ||
+        error.message?.includes('rotation_end_date') ||
         error.message?.includes('next_placement'))
     ) {
       const fallbackFiltered = filtered.map((row: any) => {
@@ -663,6 +691,7 @@ export const cloudStorage = {
         delete copy.show_before_hire;
         delete copy.leave_grant_overrides;
         delete copy.rotation_start_date;
+        delete copy.rotation_end_date;
         delete copy.next_placement;
         return copy;
       });
@@ -688,7 +717,7 @@ export const cloudStorage = {
       'leaveStartDate', 'leaveEndDate', 'leave_start_date', 'leave_end_date',
       'hireDate', 'hire_date', 'showBeforeHire', 'show_before_hire',
       'leaveGrantOverrides', 'leave_grant_overrides',
-      'rotationStartDate', 'rotation_start_date', 'nextPlacement', 'next_placement',
+      'rotationStartDate', 'rotation_start_date', 'rotationEndDate', 'rotation_end_date', 'nextPlacement', 'next_placement',
       'rotationOrder', 'rotation_order'
     ];
     const obj: any = {};
@@ -704,6 +733,7 @@ export const cloudStorage = {
           error.message?.includes('show_before_hire') ||
           error.message?.includes('leave_grant_overrides') ||
           error.message?.includes('rotation_start_date') ||
+          error.message?.includes('rotation_end_date') ||
           error.message?.includes('next_placement'))
       ) {
         const fallbackPayload = { ...mappedPayload };
@@ -711,6 +741,7 @@ export const cloudStorage = {
         delete fallbackPayload.show_before_hire;
         delete fallbackPayload.leave_grant_overrides;
         delete fallbackPayload.rotation_start_date;
+        delete fallbackPayload.rotation_end_date;
         delete fallbackPayload.next_placement;
         const retry = await supabase.from('staff').upsert(fallbackPayload, { onConflict: 'id' });
         error = retry.error;

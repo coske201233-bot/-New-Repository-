@@ -18,11 +18,14 @@ import {
   getPreHireBadgeLabel,
   formatHireDateSlash,
   getStaffRotationStartDate,
+  getStaffRotationEndDate,
   getStaffNextPlacement,
   isStaffBaseRotationTarget,
   isStaffRotationTargetForMonth,
   isMidMonthRotationStart,
+  isMidMonthRotationEnd,
   formatRotationStartDateSlash,
+  formatRotationEndDateSlash,
 } from '../utils/staffUtils';
 import {
   cloudStorage,
@@ -1937,7 +1940,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                   <ThemeText variant="caption" color={COLORS.textSecondary} style={{ lineHeight: 18, marginBottom: 10 }}>
                     土曜・日曜・祝日の自動割り当ては、このリストの番号順（#1 → #{rotationTargetList.length}）で前月の最終休日出勤者の直後から引き継がれます。{"\n"}
                     現在の判定対象月：<ThemeText bold color="#38bdf8">{currentYear}年{currentMonth + 1}月</ThemeText>（上のシフト自動割り当て対象月と連動しています）{"\n"}
-                    番号バッジ（#1 等）をタップすると直接番号を指定して移動でき、右側の ↑ / ↓ ボタンで上下に入れ替えられます。訪問リハ等で配置転換予定日が設定されているスタッフも事前に枠を保持し、開始日以降の対象月から自動割り当てに組み込まれます。
+                    番号バッジ（#1 等）をタップすると直接番号を指定して移動でき、右側の ↑ / ↓ ボタンで上下に入れ替えられます。配置転換予定日（開始日）や終了日が設定されているスタッフは、設定期間に応じて自動的に対象・スキップが判定されます。
                   </ThemeText>
 
                   {rotationSaveMsg ? (
@@ -1983,6 +1986,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                       const isMidMonthHireHere = isMidMonthHire(staff, currentYear, currentMonth + 1);
                       const isPreJoin = isEntireMonthPreHire || !!preHireTodayLabel;
                       const staffRotStartDate = getStaffRotationStartDate(staff);
+                      const staffRotEndDate = getStaffRotationEndDate(staff);
                       const staffNextPlacement = getStaffNextPlacement(staff);
                       const todayStr = normalizeDateStr(new Date()) || '';
                       const isFutureRotStart = !!staffRotStartDate && staffRotStartDate > todayStr;
@@ -1990,8 +1994,13 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                       const showRotTransferBadge = isFutureRotStart || isNonBaseWithRotStart;
                       const isRotTargetForCurrentMonth = isStaffRotationTargetForMonth(staff, currentYear, currentMonth + 1);
                       const isMidMonthRotStartHere = isMidMonthRotationStart(staff, currentYear, currentMonth + 1);
-                      const isSkippedByRotStartThisMonth = !isRotTargetForCurrentMonth;
-                      const isSkippedThisMonth = isCurrentMonthLeave || isEntireMonthPreHire || isSkippedByRotStartThisMonth;
+                      const isMidMonthRotEndHere = isMidMonthRotationEnd(staff, currentYear, currentMonth + 1);
+                      const currentMonthPrefix = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}`;
+                      const currentMonthStartStr = `${currentMonthPrefix}-01`;
+                      const isEndedBeforeCurrentMonth = !!staffRotEndDate && currentMonthStartStr > staffRotEndDate;
+                      const isEndingInCurrentMonth = !!staffRotEndDate && staffRotEndDate.startsWith(currentMonthPrefix) && !isEndedBeforeCurrentMonth;
+                      const isSkippedByRotPeriodThisMonth = !isRotTargetForCurrentMonth;
+                      const isSkippedThisMonth = isCurrentMonthLeave || isEntireMonthPreHire || isSkippedByRotPeriodThisMonth;
 
                       return (
                         <View
@@ -2044,32 +2053,61 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
 
                               {/* 配置転換予定（ローテーション開始日）バッジ */}
                               {showRotTransferBadge && staffRotStartDate ? (
-                                <>
-                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(14, 165, 233, 0.16)', borderColor: '#38bdf8' }]}>
-                                    <ThemeText variant="caption" bold color="#38bdf8" style={{ fontSize: 10 }}>
-                                      {`🔄 配置転換予定（${formatRotationStartDateSlash(staffRotStartDate)}〜ローテーション対象${staffNextPlacement ? `・${staffNextPlacement}` : ''}）`}
+                                <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(14, 165, 233, 0.16)', borderColor: '#38bdf8' }]}>
+                                  <ThemeText variant="caption" bold color="#38bdf8" style={{ fontSize: 10 }}>
+                                    {`🔄 配置転換予定（${formatRotationStartDateSlash(staffRotStartDate)}〜ローテーション対象${staffNextPlacement ? `・${staffNextPlacement}` : ''}）`}
+                                  </ThemeText>
+                                </View>
+                              ) : null}
+
+                              {/* ローテーション終了予定バッジ */}
+                              {staffRotEndDate ? (
+                                <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(239, 68, 68, 0.16)', borderColor: '#f87171' }]}>
+                                  <ThemeText variant="caption" bold color="#f87171" style={{ fontSize: 10 }}>
+                                    {`🛑 ローテーション終了予定（〜${formatRotationEndDateSlash(staffRotEndDate)}）`}
+                                  </ThemeText>
+                                </View>
+                              ) : null}
+
+                              {/* 開始日・終了日設定スタッフの判定対象月ステータスバッジ */}
+                              {(showRotTransferBadge && staffRotStartDate) || staffRotEndDate ? (
+                                isEndedBeforeCurrentMonth ? (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: '#f59e0b' }]}>
+                                    <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 10 }}>
+                                      当月スキップ（終了済み）
                                     </ThemeText>
                                   </View>
-                                  {isSkippedByRotStartThisMonth ? (
-                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: '#f59e0b' }]}>
-                                      <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 10 }}>
-                                        {`当月スキップ（対象外）`}
-                                      </ThemeText>
-                                    </View>
-                                  ) : isMidMonthRotStartHere ? (
-                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
-                                      <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
-                                        {`当月対象（${staffRotStartDate.slice(5).replace('-', '/')}〜）`}
-                                      </ThemeText>
-                                    </View>
-                                  ) : (
-                                    <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
-                                      <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
-                                        {`当月対象`}
-                                      </ThemeText>
-                                    </View>
-                                  )}
-                                </>
+                                ) : isSkippedByRotPeriodThisMonth ? (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(245, 158, 11, 0.16)', borderColor: '#f59e0b' }]}>
+                                    <ThemeText variant="caption" bold color="#f59e0b" style={{ fontSize: 10 }}>
+                                      当月スキップ（対象外）
+                                    </ThemeText>
+                                  </View>
+                                ) : isMidMonthRotStartHere && staffRotStartDate && (isMidMonthRotEndHere || isEndingInCurrentMonth) && staffRotEndDate ? (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                    <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                      {`当月対象（${staffRotStartDate.slice(5).replace('-', '/')}〜${staffRotEndDate.slice(5).replace('-', '/')}）`}
+                                    </ThemeText>
+                                  </View>
+                                ) : (isMidMonthRotEndHere || isEndingInCurrentMonth) && staffRotEndDate ? (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                    <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                      {`当月対象（〜${staffRotEndDate.slice(5).replace('-', '/')}）`}
+                                    </ThemeText>
+                                  </View>
+                                ) : isMidMonthRotStartHere && staffRotStartDate ? (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                    <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                      {`当月対象（${staffRotStartDate.slice(5).replace('-', '/')}〜）`}
+                                    </ThemeText>
+                                  </View>
+                                ) : (
+                                  <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.16)', borderColor: '#34d399' }]}>
+                                    <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
+                                      当月対象
+                                    </ThemeText>
+                                  </View>
+                                )
                               ) : null}
 
                               {/* ステータスバッジ */}
@@ -2097,7 +2135,7 @@ export const AdminScreen: React.FC<AdminScreenProps> = ({
                                     ⏱️ 時短勤務
                                   </ThemeText>
                                 </View>
-                              ) : !showRotTransferBadge ? (
+                              ) : !showRotTransferBadge && !staffRotEndDate ? (
                                 <View style={[styles.rotationStatusBadge, { backgroundColor: 'rgba(52, 211, 153, 0.12)', borderColor: 'rgba(52, 211, 153, 0.35)' }]}>
                                   <ThemeText variant="caption" bold color="#34d399" style={{ fontSize: 10 }}>
                                     稼働中 ({statusStr})

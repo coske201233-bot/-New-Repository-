@@ -184,13 +184,17 @@ export const getPreHireBadgeLabel = (staff: any, refDateStr?: string | Date | nu
 };
 
 /**
- * 休日ローテーション開始日（配置転換予定日）を YYYY-MM-DD 形式に正規化します（未設定・不正値は null）
+ * 休日ローテーション開始日・終了日を YYYY-MM-DD 形式に正規化します（未設定・不正値は null）
  */
 export const normalizeRotationStartDate = (raw?: any): string | null => {
   if (!raw) return null;
   const norm = normalizeDateStr(raw);
   if (!norm || !/^\d{4}-\d{2}-\d{2}$/.test(norm)) return null;
   return norm;
+};
+
+export const normalizeRotationEndDate = (raw?: any): string | null => {
+  return normalizeRotationStartDate(raw);
 };
 
 /**
@@ -212,6 +216,32 @@ export const getStaffRotationStartDate = (staff: any): string | null => {
       ];
       for (const c of candidates) {
         const norm = normalizeRotationStartDate(c);
+        if (norm) return norm;
+      }
+    } catch {}
+  }
+  return null;
+};
+
+/**
+ * スタッフの休日ローテーション終了日（YYYY-MM-DD）を取得します（未設定の場合は null）
+ * DB未作成カラム時の localStorage フォールバックにも対応します。
+ */
+export const getStaffRotationEndDate = (staff: any): string | null => {
+  if (!staff) return null;
+  const direct = normalizeRotationEndDate(staff.rotation_end_date ?? staff.rotationEndDate);
+  if (direct) return direct;
+  // 明示的に null がセットされている場合（かつDBカラムが存在する場合）は localStorage を読まない
+  if (staff.rotation_end_date === null && staff.rotationEndDate === null) return null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const candidates = [
+        staff.id ? localStorage.getItem(`rotation_end_date_${staff.id}`) : null,
+        staff.email ? localStorage.getItem(`rotation_end_date_${staff.email}`) : null,
+        staff.name ? localStorage.getItem(`rotation_end_date_${staff.name}`) : null,
+      ];
+      for (const c of candidates) {
+        const norm = normalizeRotationEndDate(c);
         if (norm) return norm;
       }
     } catch {}
@@ -247,6 +277,19 @@ export const getStaffNextPlacement = (staff: any): string | null => {
  */
 export const formatRotationStartDateSlash = (dateStr?: string | null): string => {
   const norm = normalizeRotationStartDate(dateStr);
+  if (!norm) return '';
+  return norm.replace(/-/g, '/');
+};
+
+/**
+ * 休日ローテーション終了日を YYYY/MM/DD 表記にフォーマットします（staffオブジェクトまたは日付文字列の双方に対応）
+ */
+export const formatRotationEndDateSlash = (staffOrDate?: any): string => {
+  if (!staffOrDate) return '';
+  const norm =
+    typeof staffOrDate === 'string' || staffOrDate instanceof Date
+      ? normalizeRotationEndDate(staffOrDate)
+      : getStaffRotationEndDate(staffOrDate);
   if (!norm) return '';
   return norm.replace(/-/g, '/');
 };
@@ -290,25 +333,41 @@ export const isStaffBaseRotationTarget = (s: any): boolean => {
 /**
  * スタッフが休日出勤ローテーション枠（rotation_order の連番管理）の対象かどうかを判定します。
  * - 従来の対象スタッフは true
+ * - rotation_end_date が設定されており、基準日（デフォルト: 今日）時点で既に終了日を過ぎている場合は false
+ * - 未来または当日までの rotation_end_date 設定中は、終了日まで連番枠を保持するため true
  * - 訪問リハ所属でも rotation_start_date（配置転換予定日）が設定されている場合は、
  *   事前に rotation_order の枠を保持できるよう true を返します。
  * - 無効・土日祝休み・事務・助手は常に false。
  */
-export const isStaffRotationTarget = (s: any): boolean => {
+export const isStaffRotationTarget = (s: any, refDateStr?: string | Date | null): boolean => {
   if (isStaffPermanentlyExcludedFromRotation(s)) return false;
+
+  const rotationEndDate = getStaffRotationEndDate(s);
+  if (rotationEndDate) {
+    const refNorm = refDateStr ? normalizeDateStr(refDateStr) : getDateStr(new Date());
+    if (refNorm && /^\d{4}-\d{2}-\d{2}$/.test(refNorm) && refNorm > rotationEndDate) {
+      return false;
+    }
+  }
+
   const placement = String(s.placement || '').trim();
   if (placement.includes('訪問リハ')) {
-    return !!getStaffRotationStartDate(s);
+    const rotationStartDate = getStaffRotationStartDate(s);
+    if (!rotationStartDate) return false;
+    if (rotationEndDate && rotationStartDate > rotationEndDate) return false;
+    return true;
   }
   return true;
 };
 
 /**
  * 指定日（targetDateStr: YYYY-MM-DD）時点でスタッフが休日ローテーション対象かどうかを判定します。
- * - rotation_start_date が設定されている場合：
+ * - rotation_end_date が設定されており targetDateStr > rotation_end_date の場合は false（終了後は対象外）
+ * - rotation_start_date と rotation_end_date の両方が設定されている場合は start <= target <= end を対象とする
+ * - rotation_start_date のみ設定されている場合：
  *   - targetDateStr < rotation_start_date: 現在の所属通り（訪問リハなら対象外）
  *   - targetDateStr >= rotation_start_date: 所属が訪問リハであってもローテーション対象（true）
- * - rotation_start_date が未設定の場合：従来通り現在の所属に基づく判定を維持
+ * - いずれも未設定の場合：従来通り現在の所属に基づく判定を維持
  */
 export const isStaffRotationTargetOnDate = (
   staff: any,
@@ -317,7 +376,8 @@ export const isStaffRotationTargetOnDate = (
   if (isStaffPermanentlyExcludedFromRotation(staff)) return false;
 
   const rotationStartDate = getStaffRotationStartDate(staff);
-  if (!rotationStartDate) {
+  const rotationEndDate = getStaffRotationEndDate(staff);
+  if (!rotationStartDate && !rotationEndDate) {
     return isStaffBaseRotationTarget(staff);
   }
 
@@ -326,18 +386,30 @@ export const isStaffRotationTargetOnDate = (
     return isStaffBaseRotationTarget(staff);
   }
 
-  if (targetNorm >= rotationStartDate) {
-    return true;
+  if (rotationEndDate && targetNorm > rotationEndDate) {
+    return false;
   }
 
+  if (rotationStartDate && rotationEndDate) {
+    return targetNorm >= rotationStartDate && targetNorm <= rotationEndDate;
+  }
+
+  if (rotationStartDate) {
+    if (targetNorm >= rotationStartDate) {
+      return true;
+    }
+    return isStaffBaseRotationTarget(staff);
+  }
+
+  // rotationEndDate のみ設定されており targetNorm <= rotationEndDate
   return isStaffBaseRotationTarget(staff);
 };
 
 /**
  * 対象月（year, month: 1〜12）において、休日ローテーション対象となる日が1日でもあるか判定します。
- * - 月末時点で isStaffRotationTargetOnDate が true であれば対象月として扱います。
- * - 例: 訪問リハ所属で rotation_start_date = '2027-04-01' の場合、
- *   2027年3月は false（スキップ）、2027年4月以降は true（ローテーション対象）となります。
+ * - 月初（YYYY-MM-01）時点で既に rotation_end_date を過ぎている（monthStartStr > rotation_end_date）場合は当月全体を対象外（false）とします。
+ * - 月途中で終了する場合（例: 3月15日終了）は当月対象（true）とし、Pass 1の日別判定で16日以降を除外します。
+ * - 開始日と終了日の両方が設定されている場合は、当月と [start, end] に重なりがあれば true を返します。
  */
 export const isStaffRotationTargetForMonth = (
   staff: any,
@@ -345,8 +417,28 @@ export const isStaffRotationTargetForMonth = (
   month: number
 ): boolean => {
   if (isStaffPermanentlyExcludedFromRotation(staff)) return false;
+
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}`;
+  const monthStartStr = `${monthPrefix}-01`;
   const lastDay = new Date(year, month, 0).getDate();
-  const monthEndStr = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  const monthEndStr = `${monthPrefix}-${String(lastDay).padStart(2, '0')}`;
+
+  const rotationStartDate = getStaffRotationStartDate(staff);
+  const rotationEndDate = getStaffRotationEndDate(staff);
+
+  if (rotationEndDate && monthStartStr > rotationEndDate) {
+    return false;
+  }
+
+  if (rotationStartDate && rotationEndDate) {
+    if (rotationStartDate > rotationEndDate) return false;
+    return rotationStartDate <= monthEndStr && monthStartStr <= rotationEndDate;
+  }
+
+  if (rotationEndDate) {
+    return isStaffBaseRotationTarget(staff);
+  }
+
   return isStaffRotationTargetOnDate(staff, monthEndStr);
 };
 
@@ -368,6 +460,26 @@ export const isMidMonthRotationStart = (
 };
 
 /**
+ * 対象月（year, month: 1〜12）の途中（1日〜末日の前日）で休日ローテーションが終了するかを判定します。
+ * 当月時点でローテーション対象となっているスタッフのみ true を返します。
+ */
+export const isMidMonthRotationEnd = (
+  staff: any,
+  year: number,
+  month: number
+): boolean => {
+  if (!staff) return false;
+  if (!isStaffRotationTargetForMonth(staff, year, month)) return false;
+  const endDate = getStaffRotationEndDate(staff);
+  if (!endDate) return false;
+  const monthPrefix = `${year}-${String(month).padStart(2, '0')}`;
+  if (!endDate.startsWith(monthPrefix)) return false;
+  const lastDay = new Date(year, month, 0).getDate();
+  const day = parseInt(endDate.slice(8, 10), 10);
+  return !isNaN(day) && day >= 1 && day < lastDay;
+};
+
+/**
  * ローテーション対象外となる理由ラベルを取得（対象枠に含まれる場合は null）
  */
 export const getStaffRotationExclusionReason = (s: any): string | null => {
@@ -379,16 +491,23 @@ export const getStaffRotationExclusionReason = (s: any): string | null => {
   const profession = String(s.profession || s.jobType || s.job_type || '').trim();
   const role = String(s.role || s.position || '').trim();
 
-  if (placement.includes('訪問リハ') && !getStaffRotationStartDate(s)) return '訪問リハ（専従・対象外）';
-  if (profession.includes('助手') || placement.includes('助手') || role.includes('助手')) return '助手（対象外）';
-  if (placement.includes('事務') || profession.includes('事務')) return '事務（対象外）';
-
   const noHoliday =
     s.no_holiday === true ||
     s.no_holiday === 'true' ||
     s.noHoliday === true ||
     s.holidaySetting === true;
   if (noHoliday) return '土日祝休み設定';
+
+  if (profession.includes('助手') || placement.includes('助手') || role.includes('助手')) return '助手（対象外）';
+  if (placement.includes('事務') || profession.includes('事務')) return '事務（対象外）';
+
+  const rotEndDate = getStaffRotationEndDate(s);
+  const todayStr = getDateStr(new Date());
+  if (rotEndDate && todayStr > rotEndDate) {
+    return `ローテーション終了済み（〜${formatRotationEndDateSlash(rotEndDate)}）`;
+  }
+
+  if (placement.includes('訪問リハ') && !getStaffRotationStartDate(s)) return '訪問リハ（専従・対象外）';
 
   return null;
 };

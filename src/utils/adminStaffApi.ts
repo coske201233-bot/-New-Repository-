@@ -36,6 +36,8 @@ export interface CreateStaffParams {
   leaveGrantOverrides?: Record<string, number> | null;
   rotation_start_date?: string | null;
   rotationStartDate?: string | null;
+  rotation_end_date?: string | null;
+  rotationEndDate?: string | null;
   next_placement?: string | null;
   nextPlacement?: string | null;
   rotation_order?: number | null;
@@ -62,6 +64,8 @@ export interface UpdateStaffParams {
   leaveGrantOverrides?: Record<string, number> | null;
   rotation_start_date?: string | null;
   rotationStartDate?: string | null;
+  rotation_end_date?: string | null;
+  rotationEndDate?: string | null;
   next_placement?: string | null;
   nextPlacement?: string | null;
   initial_leave_days?: number;
@@ -244,6 +248,8 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
   else if (fields.leaveGrantOverrides !== undefined) updateObj.leave_grant_overrides = fields.leaveGrantOverrides;
   if (fields.rotation_start_date !== undefined) updateObj.rotation_start_date = fields.rotation_start_date;
   else if (fields.rotationStartDate !== undefined) updateObj.rotation_start_date = fields.rotationStartDate;
+  if (fields.rotation_end_date !== undefined) updateObj.rotation_end_date = fields.rotation_end_date;
+  else if (fields.rotationEndDate !== undefined) updateObj.rotation_end_date = fields.rotationEndDate;
   if (fields.next_placement !== undefined) updateObj.next_placement = fields.next_placement;
   else if (fields.nextPlacement !== undefined) updateObj.next_placement = fields.nextPlacement;
   if (fields.no_holiday !== undefined) updateObj.no_holiday = !!fields.no_holiday;
@@ -268,6 +274,7 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       error.message?.includes('show_before_hire') ||
       error.message?.includes('leave_grant_overrides') ||
       error.message?.includes('rotation_start_date') ||
+      error.message?.includes('rotation_end_date') ||
       error.message?.includes('next_placement') ||
       error.code === '42703'
     ) {
@@ -278,6 +285,7 @@ export async function directStaffDbUpdate(params: UpdateStaffParams) {
       delete fallbackObj.show_before_hire;
       delete fallbackObj.leave_grant_overrides;
       delete fallbackObj.rotation_start_date;
+      delete fallbackObj.rotation_end_date;
       delete fallbackObj.next_placement;
       const { data: fbData, error: fbError } = await supabase
         .from('staff')

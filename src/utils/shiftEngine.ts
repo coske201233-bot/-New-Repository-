@@ -197,13 +197,15 @@ export const generateMonthlyShifts = async (
       const placement = (staff.placement || '').trim();
       const profession = (staff.profession || staff.jobType || '').trim();
       const role = (staff.role || '').trim();
+      const isNoHoliday = staff.no_holiday === true || staff.no_holiday === 'true' || staff.noHoliday === true;
       const start = (staff.leave_start_date || staff.leaveStartDate || '').slice(0, 7).trim();
       const end = (staff.leave_end_date || staff.leaveEndDate || '').slice(0, 7).trim();
       const isLeavePeriod = (start && end) ? (start <= monthPrefix && monthPrefix <= end) : start ? (start <= monthPrefix) : end ? (monthPrefix <= end) : true;
       if (status === '無効') return false;
       if (isMonthEntirelyBeforeHire(staff, year, month)) return false;
       if (status.includes('長期休暇') && isLeavePeriod) return false;
-      if (placement.includes('訪問リハ') && !isStaffRotationTargetForMonth(staff, year, month)) return false;
+      // 休日ローテーション対象月判定（土日祝休み設定スタッフは平日シフト生成対象のため除外せず Pass 1 で除外）
+      if (!isNoHoliday && !isStaffRotationTargetForMonth(staff, year, month)) return false;
       if (placement.includes('事務') || profession.includes('事務')) return false;
       if (profession.includes('助手')) return false;
       if (placement.includes('助手')) return false;
@@ -587,7 +589,7 @@ export const generateMonthlyShifts = async (
     if (!holidayDates || holidayDates.length === 0) {
       console.error('CRITICAL ERROR: holidayDates is empty!');
     } else {
-      // ローテーション参加者のみの純粋なリストを構築（土日祝休みのスタッフは除外、配置転換予定日による当月対象者を反映）
+      // ローテーション参加者のみの純粋なリストを構築（土日祝休み・ローテーション開始前・終了済みのスタッフは当月対象外として除外）
       const sortedStaffList = eligibleForFilter
         .filter(
           s =>

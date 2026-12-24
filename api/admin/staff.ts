@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 export const config = { maxDuration: 60 };
 
 /**
- * 休日ローテーション開始日（配置転換予定日）を YYYY-MM-DD 形式に正規化（未設定・不正値は null）
+ * 休日ローテーション開始日・終了日を YYYY-MM-DD 形式に正規化（未設定・不正値は null）
  */
 function normalizeRotationStartDate(raw?: any): string | null {
   if (!raw || typeof raw !== 'string') return null;
@@ -12,9 +12,22 @@ function normalizeRotationStartDate(raw?: any): string | null {
   return cleaned;
 }
 
+const normalizeRotationEndDate = normalizeRotationStartDate;
+
+/**
+ * JST（日本標準時）の現在日付を YYYY-MM-DD 形式で取得
+ */
+function getTodayDateStrJst(): string {
+  const now = new Date();
+  const jst = new Date(now.getTime() + 9 * 60 * 60 * 1000);
+  return jst.toISOString().slice(0, 10);
+}
+
 /**
  * スタッフが休日出勤ローテーション枠（rotation_order 連番管理）の対象かどうかを判定
  * - 無効（退職・停止）、土日祝休み設定 (no_holiday)、助手、事務 はローテーション対象外 (null)
+ * - rotation_end_date が設定されており、すでに現在日付基準で終了日を過ぎている場合は対象外 (null)
+ * - 未来または当日までの rotation_end_date 設定中は連番枠を保持する
  * - 訪問リハは通常対象外だが、rotation_start_date（配置転換予定日）が設定されている場合は事前に枠を保持する
  * - 長期休暇・入職前・常勤・時短勤務 はローテーション順リストの対象（自動生成時は期間に応じてスキップ）
  */
@@ -37,9 +50,16 @@ function isStaffRotationTarget(s: any): boolean {
   if (profession.includes('助手') || profession.includes('事務')) return false;
   if (role.includes('助手')) return false;
 
+  const rotEnd = normalizeRotationEndDate(s.rotation_end_date ?? s.rotationEndDate);
+  if (rotEnd && getTodayDateStrJst() > rotEnd) {
+    return false;
+  }
+
   if (placement.includes('訪問リハ')) {
     const rotStart = normalizeRotationStartDate(s.rotation_start_date ?? s.rotationStartDate);
-    return !!rotStart;
+    if (!rotStart) return false;
+    if (rotEnd && rotStart > rotEnd) return false;
+    return true;
   }
   return true;
 }
@@ -48,34 +68,73 @@ function isStaffRotationTarget(s: any): boolean {
  * 指定日（targetDateStr: YYYY-MM-DD）時点でスタッフが休日ローテーション対象かどうかを判定
  */
 function isStaffRotationTargetOnDate(s: any, targetDateStr: string): boolean {
-  if (!isStaffRotationTarget(s)) return false;
+  if (!s) return false;
+  const status = String(s.status || '').trim();
+  if (status === '無効') return false;
+  const noHoliday =
+    s.no_holiday === true ||
+    s.no_holiday === 'true' ||
+    s.noHoliday === true ||
+    s.holidaySetting === true;
+  if (noHoliday) return false;
+
   const placement = String(s.placement || '').trim();
-  if (!placement.includes('訪問リハ')) return true;
-  const rotStart = normalizeRotationStartDate(s.rotation_start_date ?? s.rotationStartDate);
-  if (!rotStart) return false;
+  const profession = String(s.profession || s.jobType || s.job_type || '').trim();
+  const role = String(s.role || s.position || '').trim();
+  if (placement.includes('事務') || placement.includes('助手')) return false;
+  if (profession.includes('助手') || profession.includes('事務')) return false;
+  if (role.includes('助手')) return false;
+
   const targetNorm = normalizeRotationStartDate(targetDateStr);
-  if (!targetNorm) return false;
-  return targetNorm >= rotStart;
+  if (!targetNorm) return !placement.includes('訪問リハ');
+
+  const rotStart = normalizeRotationStartDate(s.rotation_start_date ?? s.rotationStartDate);
+  const rotEnd = normalizeRotationEndDate(s.rotation_end_date ?? s.rotationEndDate);
+
+  if (rotEnd && targetNorm > rotEnd) {
+    return false;
+  }
+  if (rotStart && rotEnd) {
+    return targetNorm >= rotStart && targetNorm <= rotEnd;
+  }
+  if (rotStart) {
+    if (targetNorm >= rotStart) return true;
+    return !placement.includes('訪問リハ');
+  }
+  return !placement.includes('訪問リハ');
 }
 
 /**
  * 対象月（year, month: 1〜12）で休日ローテーション対象となる日が1日でもあるかを判定
  */
 function isStaffRotationTargetForMonth(s: any, year: number, month: number): boolean {
+  const monthStartStr = `${year}-${String(month).padStart(2, '0')}-01`;
   const lastDay = new Date(year, month, 0).getDate();
   const monthEndStr = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  const rotEnd = normalizeRotationEndDate(s?.rotation_end_date ?? s?.rotationEndDate);
+  if (rotEnd && monthStartStr > rotEnd) {
+    return false;
+  }
+  const rotStart = normalizeRotationStartDate(s?.rotation_start_date ?? s?.rotationStartDate);
+  if (rotStart && rotEnd) {
+    if (rotStart > rotEnd) return false;
+    return rotStart <= monthEndStr && monthStartStr <= rotEnd && isStaffRotationTargetOnDate(s, rotStart > monthStartStr ? rotStart : monthStartStr);
+  }
+  if (rotEnd) {
+    return isStaffRotationTargetOnDate(s, monthStartStr);
+  }
   return isStaffRotationTargetOnDate(s, monthEndStr);
 }
 
 /**
  * ローテーション対象スタッフの rotation_order を 1, 2, 3... と歯抜けなく連番再採番し、
  * 対象外・無効スタッフの rotation_order を null に設定して DB を更新するヘルパー
- * DB に rotation_start_date カラムが未作成の環境でも Auth user_metadata / extraMetaMap から補完して枠を保持します。
+ * DB に rotation_start_date / rotation_end_date カラムが未作成の環境でも Auth user_metadata / extraMetaMap から補完して枠を保持します。
  */
 async function reindexStaffRotationOrder(
   supabaseAdmin: any,
   preferredOrderIds?: string[],
-  extraMetaMap?: Record<string, { rotation_start_date?: string | null; next_placement?: string | null }>
+  extraMetaMap?: Record<string, { rotation_start_date?: string | null; rotation_end_date?: string | null; next_placement?: string | null }>
 ) {
   const { data: allStaff, error: fetchErr } = await supabaseAdmin
     .from('staff')
@@ -88,10 +147,11 @@ async function reindexStaffRotationOrder(
     return [];
   }
 
-  // DBに rotation_start_date カラムが未作成の場合でも、Auth user_metadata から補完して枠を維持する
+  // DBに rotation_start_date / rotation_end_date カラムが未作成の場合でも、Auth user_metadata から補完して枠を維持する
   const hasRotStartColumn = allStaff.length > 0 && 'rotation_start_date' in allStaff[0];
+  const hasRotEndColumn = allStaff.length > 0 && 'rotation_end_date' in allStaff[0];
   let authUserMap = new Map<string, any>();
-  if (!hasRotStartColumn) {
+  if (!hasRotStartColumn || !hasRotEndColumn) {
     try {
       const { data: authData } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
       if (authData?.users) {
@@ -108,7 +168,7 @@ async function reindexStaffRotationOrder(
   const enrichedStaff = allStaff.map((s: any) => {
     const extra = extraMetaMap?.[String(s.id)];
     const matchingAuth =
-      !hasRotStartColumn
+      !hasRotStartColumn || !hasRotEndColumn
         ? (s.user_id && authUserMap.get(s.user_id)) ||
           (s.id && authUserMap.get(s.id)) ||
           (s.email && authUserMap.get(s.email.toLowerCase()))
@@ -119,6 +179,12 @@ async function reindexStaffRotationOrder(
         : s.rotation_start_date !== undefined
         ? s.rotation_start_date
         : matchingAuth?.user_metadata?.rotation_start_date ?? null;
+    const rotEnd =
+      extra?.rotation_end_date !== undefined
+        ? extra.rotation_end_date
+        : s.rotation_end_date !== undefined
+        ? s.rotation_end_date
+        : matchingAuth?.user_metadata?.rotation_end_date ?? null;
     const nextPlace =
       extra?.next_placement !== undefined
         ? extra.next_placement
@@ -129,6 +195,8 @@ async function reindexStaffRotationOrder(
       ...s,
       rotation_start_date: rotStart,
       rotationStartDate: rotStart,
+      rotation_end_date: rotEnd,
+      rotationEndDate: rotEnd,
       next_placement: nextPlace,
       nextPlacement: nextPlace,
     };
@@ -393,6 +461,10 @@ export default async function handler(req: any, res: any) {
           s.rotation_start_date !== undefined
             ? s.rotation_start_date
             : s.rotationStartDate ?? matchingAuth?.user_metadata?.rotation_start_date ?? null;
+        const rotEndDate =
+          s.rotation_end_date !== undefined
+            ? s.rotation_end_date
+            : s.rotationEndDate ?? matchingAuth?.user_metadata?.rotation_end_date ?? null;
         const nextPlace =
           s.next_placement !== undefined
             ? s.next_placement
@@ -412,6 +484,8 @@ export default async function handler(req: any, res: any) {
           leaveGrantOverrides: grantOverrides,
           rotation_start_date: rotStartDate,
           rotationStartDate: rotStartDate,
+          rotation_end_date: rotEndDate,
+          rotationEndDate: rotEndDate,
           next_placement: nextPlace,
           nextPlacement: nextPlace,
           auth_user_id: matchingAuth?.id || s.user_id || null,
@@ -461,6 +535,8 @@ export default async function handler(req: any, res: any) {
             leaveGrantOverrides,
             rotation_start_date,
             rotationStartDate,
+            rotation_end_date,
+            rotationEndDate,
             next_placement,
             nextPlacement,
           } = effectivePayload;
@@ -493,6 +569,9 @@ export default async function handler(req: any, res: any) {
           const rawCreateRotStart =
             rotation_start_date !== undefined ? rotation_start_date : rotationStartDate;
           const cleanCreateRotStart = normalizeRotationStartDate(rawCreateRotStart);
+          const rawCreateRotEnd =
+            rotation_end_date !== undefined ? rotation_end_date : rotationEndDate;
+          const cleanCreateRotEnd = normalizeRotationEndDate(rawCreateRotEnd);
           const rawCreateNextPlace =
             next_placement !== undefined ? next_placement : nextPlacement;
           const cleanCreateNextPlace =
@@ -520,6 +599,7 @@ export default async function handler(req: any, res: any) {
                 show_before_hire: finalShowBeforeHire,
                 ...(cleanCreateOverrides !== null ? { leave_grant_overrides: cleanCreateOverrides } : {}),
                 ...(cleanCreateRotStart !== null ? { rotation_start_date: cleanCreateRotStart } : {}),
+                ...(cleanCreateRotEnd !== null ? { rotation_end_date: cleanCreateRotEnd } : {}),
                 ...(cleanCreateNextPlace !== null ? { next_placement: cleanCreateNextPlace } : {}),
               },
             });
@@ -572,6 +652,9 @@ export default async function handler(req: any, res: any) {
           }
           if (cleanCreateRotStart !== null) {
             baseStaffPayload.rotation_start_date = cleanCreateRotStart;
+          }
+          if (cleanCreateRotEnd !== null) {
+            baseStaffPayload.rotation_end_date = cleanCreateRotEnd;
           }
           if (cleanCreateNextPlace !== null) {
             baseStaffPayload.next_placement = cleanCreateNextPlace;
@@ -627,6 +710,9 @@ export default async function handler(req: any, res: any) {
             if (insertErr.message?.includes('rotation_start_date') || insertErr.code === '42703') {
               delete fallbackPayload.rotation_start_date;
             }
+            if (insertErr.message?.includes('rotation_end_date') || insertErr.code === '42703') {
+              delete fallbackPayload.rotation_end_date;
+            }
             if (insertErr.message?.includes('next_placement') || insertErr.code === '42703') {
               delete fallbackPayload.next_placement;
             }
@@ -648,6 +734,7 @@ export default async function handler(req: any, res: any) {
               delete minimalPayload.show_before_hire;
               delete minimalPayload.leave_grant_overrides;
               delete minimalPayload.rotation_start_date;
+              delete minimalPayload.rotation_end_date;
               delete minimalPayload.next_placement;
               const { data: minimalInserted, error: minimalErr } = await supabaseAdmin
                 .from('staff')
@@ -682,6 +769,7 @@ export default async function handler(req: any, res: any) {
             ? {
                 [String(newStaff.id)]: {
                   rotation_start_date: cleanCreateRotStart,
+                  rotation_end_date: cleanCreateRotEnd,
                   next_placement: cleanCreateNextPlace,
                 },
               }
@@ -709,6 +797,10 @@ export default async function handler(req: any, res: any) {
               refreshedNewStaffRaw?.rotation_start_date ?? cleanCreateRotStart,
             rotationStartDate:
               refreshedNewStaffRaw?.rotation_start_date ?? cleanCreateRotStart,
+            rotation_end_date:
+              refreshedNewStaffRaw?.rotation_end_date ?? cleanCreateRotEnd,
+            rotationEndDate:
+              refreshedNewStaffRaw?.rotation_end_date ?? cleanCreateRotEnd,
             next_placement:
               refreshedNewStaffRaw?.next_placement ?? cleanCreateNextPlace,
             nextPlacement:
@@ -753,6 +845,8 @@ export default async function handler(req: any, res: any) {
             leaveGrantOverrides,
             rotation_start_date,
             rotationStartDate,
+            rotation_end_date,
+            rotationEndDate,
             next_placement,
             nextPlacement,
             rotation_order,
@@ -798,6 +892,14 @@ export default async function handler(req: any, res: any) {
             rotation_start_date !== undefined ? rotation_start_date : rotationStartDate;
           const finalRotationStartDate = hasRotationStartDateParam
             ? normalizeRotationStartDate(rawRotationStartDateParam)
+            : undefined;
+
+          const hasRotationEndDateParam =
+            rotation_end_date !== undefined || rotationEndDate !== undefined;
+          const rawRotationEndDateParam =
+            rotation_end_date !== undefined ? rotation_end_date : rotationEndDate;
+          const finalRotationEndDate = hasRotationEndDateParam
+            ? normalizeRotationEndDate(rawRotationEndDateParam)
             : undefined;
 
           const hasNextPlacementParam =
@@ -850,6 +952,7 @@ export default async function handler(req: any, res: any) {
               ...(finalShowBeforeHire !== undefined && { show_before_hire: finalShowBeforeHire }),
               ...(finalGrantOverrides !== undefined && { leave_grant_overrides: finalGrantOverrides }),
               ...(finalRotationStartDate !== undefined && { rotation_start_date: finalRotationStartDate }),
+              ...(finalRotationEndDate !== undefined && { rotation_end_date: finalRotationEndDate }),
               ...(finalNextPlacement !== undefined && { next_placement: finalNextPlacement }),
             };
 
@@ -880,6 +983,7 @@ export default async function handler(req: any, res: any) {
           if (finalShowBeforeHire !== undefined) staffUpdatePayload.show_before_hire = finalShowBeforeHire;
           if (finalGrantOverrides !== undefined) staffUpdatePayload.leave_grant_overrides = finalGrantOverrides;
           if (finalRotationStartDate !== undefined) staffUpdatePayload.rotation_start_date = finalRotationStartDate;
+          if (finalRotationEndDate !== undefined) staffUpdatePayload.rotation_end_date = finalRotationEndDate;
           if (finalNextPlacement !== undefined) staffUpdatePayload.next_placement = finalNextPlacement;
           if (no_holiday !== undefined) {
             staffUpdatePayload.no_holiday = !!no_holiday;
@@ -905,6 +1009,7 @@ export default async function handler(req: any, res: any) {
               staffUpdateErr.message?.includes('show_before_hire') ||
               staffUpdateErr.message?.includes('leave_grant_overrides') ||
               staffUpdateErr.message?.includes('rotation_start_date') ||
+              staffUpdateErr.message?.includes('rotation_end_date') ||
               staffUpdateErr.message?.includes('next_placement') ||
               staffUpdateErr.code === '42703')
           ) {
@@ -916,6 +1021,7 @@ export default async function handler(req: any, res: any) {
             delete fallbackPayload.show_before_hire;
             delete fallbackPayload.leave_grant_overrides;
             delete fallbackPayload.rotation_start_date;
+            delete fallbackPayload.rotation_end_date;
             delete fallbackPayload.next_placement;
             const resFallback = await supabaseAdmin
               .from('staff')
@@ -932,13 +1038,18 @@ export default async function handler(req: any, res: any) {
             return res.status(500).json({ error: staffUpdateErr.message });
           }
 
-          // 職種・所属・土日祝休み・ステータス・ローテーション開始日の変更に伴いローテーション対象状態が変わった場合も含め、連番を再整備
+          // 職種・所属・土日祝休み・ステータス・ローテーション開始日/終了日の変更に伴いローテーション対象状態が変わった場合も含め、連番を再整備
           const updateExtraMeta =
-            finalRotationStartDate !== undefined || finalNextPlacement !== undefined
+            finalRotationStartDate !== undefined ||
+            finalRotationEndDate !== undefined ||
+            finalNextPlacement !== undefined
               ? {
                   [String(targetStaffId)]: {
                     ...(finalRotationStartDate !== undefined
                       ? { rotation_start_date: finalRotationStartDate }
+                      : {}),
+                    ...(finalRotationEndDate !== undefined
+                      ? { rotation_end_date: finalRotationEndDate }
                       : {}),
                     ...(finalNextPlacement !== undefined ? { next_placement: finalNextPlacement } : {}),
                   },
@@ -958,6 +1069,9 @@ export default async function handler(req: any, res: any) {
               : {}),
             ...(finalRotationStartDate !== undefined
               ? { rotation_start_date: finalRotationStartDate, rotationStartDate: finalRotationStartDate }
+              : {}),
+            ...(finalRotationEndDate !== undefined
+              ? { rotation_end_date: finalRotationEndDate, rotationEndDate: finalRotationEndDate }
               : {}),
             ...(finalNextPlacement !== undefined
               ? { next_placement: finalNextPlacement, nextPlacement: finalNextPlacement }
